@@ -49,8 +49,13 @@ Then, from the repository:
 sudo tests/run.sh ../mdadm                    # all stages
 STAGES="7e 7f" tests/run.sh ../mdadm          # only these (ids as in "if want ..." of suite.sh)
 PART=1 tests/run.sh ../mdadm                  # one half; PART=2 on a second machine: the halves are independent
+PART=2/4 tests/run.sh ../mdadm                # part 2 of 4; parts 1, 3, 4 on three more machines
 STAGES=34 Q3L=B1 tests/run.sh ../mdadm        # one block of a stage, where the stage says so
 ```
+
+`PART=i/K` deals the stages out to K machines by their times in `tests/stage-times.txt`, longest first, each to
+the part with the least time so far, so that the parts take about as long; stage 23 needs the extra AMD disk
+`AMDSATA4` and always goes to part 1. Each run writes the time of its stages to `$WORKDIR/stage-times.log`.
 
 With `sudo tests/run.sh` the suite runs as root; as a user it calls `sudo` itself. `WORKDIR=<dir>` puts the
 images elsewhere; `ALLOW_MD=1` runs although md arrays are active. The output also goes to `$WORKDIR/run.log`,

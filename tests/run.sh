@@ -2,7 +2,8 @@
 # run.sh <mdadm-tree>: run the test suite of mdadm's AMD RAIDXpert2 support (suite.sh) on that build tree.
 #
 #   <mdadm-tree>   an mdadm source tree with mdadm/mdadm-amd.patch applied and `make mdadm mdmon` done
-#   STAGES="1 4 7c"  only these stages (the ids of "if want ..." in suite.sh); PART=1 / PART=2: one half each
+#   STAGES="1 4 7c"  only these stages (the ids of "if want ..." in suite.sh); PART=1 / PART=2: one half each;
+#                  PART=i/K: part i of K, by the stage times in stage-times.txt (each machine its own i, the same K)
 #   WORKDIR=<dir>  where the images go (default /var/tmp/mdadm-amd-tests; ~20 GB free, no spaces in the path)
 #   AMD_RULE=<file>  the udev rule under test (default packaging/arch/64-amd-raid-assembly.rules)
 #   ALLOW_MD=1     run although md arrays are active (the suite stops ALL md arrays: test machines only)
@@ -11,7 +12,7 @@
 # array, loads and unloads kernel modules (scsi_debug, LIO), writes udev rules and systemd units under /run and,
 # if the machine has blank disks with the serial numbers AMDSATA0-4 / AMDNVME0-1, wipes those.  See README.md.
 set -eu -o pipefail
-usage() { echo "usage: [STAGES=...] [PART=1|2] [WORKDIR=dir] $0 <mdadm-tree>" >&2; exit 2; }
+usage() { echo "usage: [STAGES=...] [PART=1|2|i/K] [WORKDIR=dir] $0 <mdadm-tree>" >&2; exit 2; }
 [ $# = 1 ] || usage
 T=$(cd "$(dirname "$0")" && pwd)
 R=$(dirname "$T")

@@ -27,17 +27,40 @@ refused() { "$@"; local r=$?; [ $r != 0 ] && [ $r -lt 128 ]; }
 # in PART2 goes to the first). A stage prepares its own images; helpers needed by other stages too are defined outside "if want ...",
 # so any set of stages gets them.
 PART2="7c 7d 10c 15 9b 17 20 21 32 34 36 38 53 55 56 57 58 59 60 61 62 63 64"
+# PART=i/K: part i for K machines at once. The stages, longest first by stage-times.txt (a stage not there: 60 s),
+# each go to the part with the fewest seconds so far (on a tie the lowest number); a stage that needs disks not every
+# machine has (a third field there) goes to part 1, so that machine runs part 1.
+SUITE=${BASH_SOURCE[0]}
+partset() {
+	grep -o '^if want [^;]*' "$SUITE" | awk '!seen[$3]++ { print $3 }' |
+	awk 'NR == FNR { if ($1 !~ /^#/ && NF >= 2) { t[$1] = $2; d[$1] = NF > 2 }; next }
+		{ print $1, ($1 in t ? t[$1] : 60), ($1 in t ? d[$1] : 0) }' "$(dirname "$SUITE")/stage-times.txt" - |
+	sort -s -k2,2nr | awk -v i=$1 -v k=$2 '
+		{ p = 1; if (!$3) for (j = 2; j <= k; j++) if (w[j] < w[p]) p = j; w[p] += $2; if (p == i) printf " %s", $1 }'
+}
+# the time of each stage run, "<stage> <seconds>", to $WK/stage-times.log: from its want to the next selected one's
+STG=""; STT=0
+stagemark() { local t=$(date +%s); [ -z "$STG" ] || echo "$STG $((t - STT))" >> "$WK/stage-times.log"; STG=${1:-}; STT=$t; }
 SEEN=" "
 want() {	# want <stage>: the stage is selected (SEEN: all stages asked about, to check the ids at the end)
 	SEEN="$SEEN$1 "
 	case "${PART:-}" in
 	1) case " $PART2 " in *" $1 "*) return 1 ;; esac ;;
 	2) case " $PART2 " in *" $1 "*) ;; *) return 1 ;; esac ;;
+	*/*) case "$PARTSET " in *" $1 "*) ;; *) return 1 ;; esac ;;
 	esac
-	case " ${STAGES:-$1} " in *" $1 "*) return 0 ;; esac
+	case " ${STAGES:-$1} " in *" $1 "*) stagemark $1; return 0 ;; esac
 	return 1
 }
-case "${PART:-}" in ""|1|2) ;; *) echo "PART=$PART: 1 or 2"; exit 1 ;; esac
+PARTSET=""
+case "${PART:-}" in
+""|1|2) ;;
+[1-9]/[1-9]|[1-9]/[1-9][0-9]|[1-9][0-9]/[1-9][0-9])
+	[ ${PART%/*} -le ${PART#*/} ] || { echo "PART=$PART: i/K with i <= K"; exit 1; }
+	PARTSET=$(partset ${PART%/*} ${PART#*/}); echo "PART=$PART:$PARTSET" ;;
+*) echo "PART=$PART: 1, 2 or i/K"; exit 1 ;;
+esac
+: > "$WK/stage-times.log"
 mdof() { for m in $(ls /sys/block | grep ^md); do [ "$(cat /sys/block/$m/md/level)" = "$1" ] && echo $m; done; }
 
 for m in $(ls /sys/block | grep ^md); do $M -S /dev/$m >/dev/null 2>&1; done
@@ -6911,6 +6934,7 @@ check "LBA 0 of X399 still empty (no MBR written by mdmon)" "[ \$(dd if=$IMG/x39
 fi
 # a number in STAGES or PART2 that no stage asked about (a typo: the stage would run nowhere)
 for s in ${STAGES:-} $PART2; do case "$SEEN" in *" $s "*) ;; *) echo "FAIL no stage $s (STAGES, PART2)"; fail=1 ;; esac; done
+stagemark
 echo "checks: $NOK ok, $NFAIL FAIL, $NSKIP blocks skipped, $(($(date +%s) - T0)) s"
 [ $fail = 0 ] && echo "ALL OK" || echo "SOME FAILED"
 exit $fail
