@@ -1,0 +1,91 @@
+From 771665b4aa8c03c1b7eb1e6b218dab5739014670 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 22:04:26 +0500
+Subject: [PATCH 137/145] super-amd: a late reshape manager leaves an array
+ assembled again alone
+
+manage_reshape_amd() waits for md at each region (amd_reshape_wait(),
+also from the end: amd_reshape_up()), and for mdmon's "100 %" packet at
+the end.  The array stopped meanwhile and assembled again under its
+name, the waits may end on the new array (md_mod keeps the mddev of a
+stopped one: sync_completed held open reads on), and the next region's
+log, suspend_lo/hi and sync_max - or the end's - would be the new
+array's, written with the metadata of the one that was.
+
+With the members Grow.c opened for it (sysfs_members_still_in()): none
+in the array, the manager stops as on a stop of md - and writes no log
+on SIGTERM either.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 21 ++++++++++++++++-----
+ 1 file changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 7045e15e..4cee4895 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -14752,11 +14752,12 @@ static unsigned long long amd_reshape_window(struct mdinfo *sra,
+  * units of manage_reshape_amd.  Below the region md writes nothing: the
+  * new layout of what it moves lies 0x4800 sectors above the old.
+  * Stopped (SIGTERM), as the other way: the region in work finished,
+- * logged at its end.  1 if md has moved it all.
++ * logged at its end; so is the array gone, as the other way (@members).
++ * 1 if md has moved it all.
+  */
+ static int amd_reshape_up(struct supertype *st, struct mdinfo *sra,
+ 			  struct amd_vol *v, unsigned long long end,
+-			  unsigned long long unit, int fd)
++			  unsigned long long unit, int fd, int *members)
+ {
+ 	unsigned long long protect = amd_protect_size(v);
+ 	unsigned long long cap = __le64_to_cpu(v->link->capacity);
+@@ -14778,7 +14779,8 @@ static int amd_reshape_up(struct supertype *st, struct mdinfo *sra,
+ 		     sysfs_set_num(sra, NULL, "sync_max",
+ 				   (end - next) / unit) == 0 &&
+ 		     amd_reshape_wait(sra, fd, (end - next) / unit,
+-				      unit == 1) == 0;
++				      unit == 1) == 0 &&
++		     sysfs_members_still_in(members);
+ 		if (ok)
+ 			mark = next;
+ 		if (sigterm && mark > 0) {
+@@ -14870,7 +14872,8 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
+ 		 amd_common_stripe(v->ld, v->link) : 1;
+ 	held = amd_reshape_window(sra, mark);
+ 	if (amd_data_up(v->ld, v->link)) {
+-		ok = amd_reshape_up(st, sra, v, end, unit, fd);
++		ok = amd_reshape_up(st, sra, v, end, unit, fd,
++				    reshape->members);
+ 		mark = end;
+ 	}
+ 	while (ok && mark < end) {
+@@ -14920,9 +14923,15 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
+ 			v->log_phase = AMD_TFLAGS_DATA_LOGGED;
+ 			ok = ok && amd_reshape_log(st, sra, v, mark) == 0;
+ 		}
++		/*
++		 * The array gone as md went on - stopped, maybe assembled
++		 * again under its name (Grow.c reshape_array_replaced()) -, the
++		 * log and md's limits here are another manager's.
++		 */
+ 		ok = ok &&
+ 		     sysfs_set_num(sra, NULL, "sync_max", next / unit) == 0 &&
+-		     amd_reshape_wait(sra, fd, next / unit, unit == 1) == 0;
++		     amd_reshape_wait(sra, fd, next / unit, unit == 1) == 0 &&
++		     sysfs_members_still_in(reshape->members);
+ 		if (ok)
+ 			mark = next;
+ 		if (sigterm && mark < end) {
+@@ -14953,6 +14962,8 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
+ 	if (i == 300)
+ 		pr_err("%s: mdmon has not recorded the end of the AMD migration\n",
+ 		       sra->sys_name);
++	if (!sysfs_members_still_in(reshape->members))
++		return 0;
+ 	sysfs_set_num(sra, NULL, "suspend_lo", 0x7FFFFFFFFFFFFFFFULL);
+ 	sysfs_set_num(sra, NULL, "suspend_hi", 0);
+ 	sysfs_set_num(sra, NULL, "suspend_lo", 0);
+-- 
+2.47.3
+

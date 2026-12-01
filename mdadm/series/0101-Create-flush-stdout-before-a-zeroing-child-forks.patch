@@ -1,0 +1,32 @@
+From a7aa562499f2ddb4ddc06e63bceced17b806cdae Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 03:25:16 +0500
+Subject: [PATCH 101/145] Create: flush stdout before a zeroing child forks
+
+Each child of zero_range_fork() leaves with exit(), which flushes the
+stdout buffer it was forked with: when stdout is not a terminal (a pipe,
+a log file) the lines printed before the fork come out again once per
+disk - "Disk zeroing requested, setting --assume-clean...", the zeroing
+lines of the disks before.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Create.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/Create.c b/Create.c
+index 45e12fba..4d796729 100644
+--- a/Create.c
++++ b/Create.c
+@@ -138,6 +138,8 @@ pid_t zero_range_fork(int fd, const char *devname,
+ 	pr_info("zeroing data from %lld to %lld on: %s\n",
+ 		offset_bytes, size_bytes, devname);
+ 
++	/* the child would print what stdout has buffered again, as it exits */
++	fflush(stdout);
+ 	pid = fork();
+ 	if (pid < 0) {
+ 		pr_err("Could not fork to zero disks: %s\n", strerror(errno));
+-- 
+2.47.3
+

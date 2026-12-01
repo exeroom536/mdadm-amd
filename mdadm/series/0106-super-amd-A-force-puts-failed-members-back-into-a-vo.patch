@@ -1,0 +1,450 @@
+From ab0c6135602a525b778486f1d623fa5629a53aab Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 02:31:57 +0500
+Subject: [PATCH 106/145] super-amd: -A --force puts failed members back into a
+ volume that cannot run
+
+A volume whose members AMD records failed (0x10) or missing until it
+cannot run - a RAID5 that lost two disks to a cable or power fault, one
+after the other, mdmon recording both - was not assembled at all, nor
+with --force: the disks and their data are there, the configuration
+keeps them out.  The AMD driver's Recover (rcadm --recover-array, rcblob
+RC_Recover) puts every such member back whose disk is there: rcraid
+9.3.3-00302 then runs the RAID5 NORMAL and reads the old data of the
+member that left first where the volume was written without it.
+
+mdadm -A --force now does what md's --force does with event counts: as
+many members back as the volume needs, those that left last first - by
+the newest configuration in the ring that has each in service - and
+records it before md is given the volume: through mdmon if it runs for
+the container (a new update, RECOVER), else itself with the container
+held O_EXCL.  The flags cleared and the state set are RC_Recover's.  The
+volume runs CRITICAL, the BIOS menu and rcraid.sys 9.3.3.218 show it so
+and read its data; the next assembly needs no --force.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 344 +++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 342 insertions(+), 2 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index f80608f9..b4d91efb 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -553,6 +553,7 @@ struct amd_disk {
+ #define AMD_UPDATE_MIGRATE	10	/* --grow --size, --level=10: struct amd_update_migrate */
+ #define AMD_UPDATE_FORGET	11	/* --zero-superblock of a disk out of the container: @id */
+ #define AMD_UPDATE_TAKEOVER	12	/* RAID10 -> RAID0: @major = volume, @id = LD */
++#define AMD_UPDATE_RECOVER	13	/* -A --force: struct amd_update_recover */
+ struct amd_update_role {
+ 	int type;
+ 	int vol;		/* the volume, or -1: the global role */
+@@ -571,6 +572,13 @@ struct amd_update_disk {
+ 	__u64 sectors;
+ };
+ 
++struct amd_update_recover {
++	int type;
++	int vol;
++	__u64 id;		/* LD ID of @vol */
++	__u64 slots;		/* its elements to put back in service, a bit each */
++};
++
+ struct amd_update_attach {
+ 	int type;
+ 	int fd;			/* the monitor's now: kept by the disk, or closed */
+@@ -795,6 +803,7 @@ static int amd_others_overlap(struct amd_super *super, const struct amd_vol *v,
+ static void amd_kmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+ static int amd_disk_serial(int fd, unsigned char *sn);
+ static __u64 amd_serial_hash(const unsigned char *sn);
++static void amd_force_volumes(struct supertype *st);
+ 
+ /*
+  * Checksum used by every RAIDCore structure: xor of 64-bit words, each
+@@ -3958,6 +3967,200 @@ static int amd_take_back(struct amd_super *super)
+ 	return n;
+ }
+ 
++/*
++ * The packet written to the ring on @fd before @h (prev_offset; @h is
++ * freed), its size in *size - or NULL: none, or not older than @h, the
++ * ring gone round past it.  As amd_ring_came walks it.
++ */
++static struct amd_packet_header *amd_ring_prev(int fd,
++					       struct amd_packet_header *h,
++					       __u32 *size)
++{
++	__u64 gen = __le64_to_cpu(h->generation);
++	__u32 lba = __le32_to_cpu(h->prev_offset);
++
++	free(h);
++	*size = amd_ring_packet_size(fd, lba);
++	h = *size ? amd_read_packet_at(fd, lba, *size) : NULL;
++	if (h && __le64_to_cpu(h->generation) >= gen) {
++		free(h);
++		h = NULL;
++	}
++	return h;
++}
++
++/*
++ * The newest configuration in the ring of disk @d (up to date) that has
++ * element @i of @v in service: its generation, 0 if the ring holds none
++ * (gone round past it).  Members fail one after another, the volume
++ * written without those gone first: this orders them as md's event
++ * counts do for --force (Assemble.c).
++ */
++static __u64 amd_in_service_until(const struct amd_disk *d,
++				  const struct amd_vol *v, int i)
++{
++	__u32 size = d->packet_size;
++	struct amd_packet_header *h = amd_read_packet_at(d->fd, d->packet_lba,
++							  size);
++	__u64 until = 0;
++	int step, vol;
++
++	for (step = 0; h && step < AMD_RING_END - AMD_RING_LBA; step++) {
++		struct amd_super *one = xcalloc(1, sizeof(*one));
++
++		one->packet = h;
++		one->packet_len = size;
++		amd_parse_packet(one);
++		for (vol = 0; vol < one->nvol; vol++) {
++			const struct amd_vol *o = &one->vol[vol];
++
++			if (o->ld->id.id == v->ld->id.id && i < o->nel &&
++			    o->el[i].id.id == v->el[i].id.id &&
++			    amd_slot_usable(o, i))
++				until = __le64_to_cpu(h->generation) + 1;
++		}
++		free(one);
++		if (until)
++			break;
++		h = amd_ring_prev(d->fd, h, &size);
++	}
++	free(h);
++	return until;
++}
++
++/*
++ * Element @i of @v is out of service and its disk is here, its extent
++ * nobody else's: --force may put it back (amd_force_slots).
++ */
++static struct amd_disk *amd_forceable(struct amd_super *super,
++				      const struct amd_vol *v, int i)
++{
++	const struct amd_element *el = &v->el[i];
++	struct amd_disk *d;
++
++	if (amd_slot_usable(v, i) || !el->id.id)
++		return NULL;
++	d = amd_find_disk(super, __le64_to_cpu(el->id.id));
++	if (!d || d->fd < 0 || d->removed || (d->major == 0 && d->minor == 0) ||
++	    amd_others_overlap(super, v, d->device_id,
++			       __le64_to_cpu(el->allocated.offset),
++			       __le64_to_cpu(el->allocated.size)))
++		return NULL;
++	return d;
++}
++
++/*
++ * Slot @i in @avail would bring @v nearer to running: of a mirror, if no
++ * other member of its group is there - one more would be a copy left
++ * behind, put in sync with nothing to resync it.
++ */
++static int amd_force_helps(const struct amd_vol *v, const char *avail, int i)
++{
++	int s = __le32_to_cpu(v->shape->second_count), j;
++
++	if ((v->level != 1 && v->level != 10) || s <= 0)
++		return 1;
++	for (j = i - i % s; j < i - i % s + s && j < v->nel; j++)
++		if (avail[j])
++			return 0;
++	return 1;
++}
++
++/*
++ * mdadm -A --force of volume @v that cannot run: which of its members out
++ * of service to put back, a bit each - 0 if none, or if even all of them
++ * would not do.  The AMD driver's RC_RECOVER (rcadm --manage
++ * --recover-array) takes back every member whose disk is there: rcblob
++ * RC_Recover @00166340, RC_ValidateLogicalElement(Recover, RecoverFailDrive)
++ * @0012f1e0 drops 0x10, 0x20, 0x4000 and 0x8000 of each.  Here, as md's
++ * --force, only as many as it takes, the last to leave first
++ * (amd_in_service_until): one that left before the others missed what was
++ * written meanwhile.  Not while a transform is recorded: its two LD copies
++ * would have to agree.
++ */
++static __u64 amd_force_slots(struct amd_super *super, const struct amd_vol *v)
++{
++	struct amd_disk *cur;
++	__u64 slots = 0, best_until = 0;
++	char *avail;
++	int i, best;
++
++	if (v->blocked || v->link || v->single || v->grow || v->nel > 64)
++		return 0;
++	avail = xcalloc(max(v->nel, v->raid_disks), 1);
++	for (i = 0; i < v->nel; i++) {
++		struct amd_disk *d = amd_slot_usable(v, i) ?
++			amd_volume_disk(super, v, &v->el[i]) : NULL;
++
++		avail[i] = d && (d->major || d->minor);
++	}
++	for (cur = super->disks; cur; cur = cur->next)
++		if (cur->fd >= 0 && amd_disk_current(super, cur))
++			break;
++	while (!enough(v->level, v->raid_disks, v->layout, 1, avail)) {
++		best = -1;
++		for (i = 0; i < v->nel; i++) {
++			__u64 until;
++
++			if (avail[i] || !amd_forceable(super, v, i) ||
++			    !amd_force_helps(v, avail, i))
++				continue;
++			until = cur ? amd_in_service_until(cur, v, i) : 0;
++			if (best < 0 || until > best_until) {
++				best = i;
++				best_until = until;
++			}
++		}
++		if (best < 0) {
++			slots = 0;
++			break;
++		}
++		avail[best] = 1;
++		slots |= 1ULL << best;
++	}
++	free(avail);
++	return slots;
++}
++
++/*
++ * Elements @slots of @v back in service as RC_Recover does it (see
++ * amd_force_slots): their failure flags cleared, Handle their PD's, the LD
++ * NORMAL or CRITICAL as the members make it.  Their disks get the
++ * configurations from now on (rejoin): one that left with the volume is
++ * behind, and would be kept out of the writes (amd_disk_guarded).
++ */
++static void amd_recover_slots(struct amd_super *super, struct amd_vol *v,
++			      __u64 slots)
++{
++	__u32 state = AMD_LD_STATE_NORMAL;
++	int i;
++
++	for (i = 0; i < v->nel; i++) {
++		struct amd_element *el = &v->el[i];
++		__u64 id = __le64_to_cpu(el->id.id);
++		struct amd_disk *d = amd_find_disk(super, id);
++		int p = amd_pd_index(super, id);
++
++		if (slots & (1ULL << i)) {
++			el->flags &= ~__cpu_to_le32(AMD_ELEMENT_UNUSABLE |
++						    AMD_ELEMENT_FAIL_COMMITTED);
++			if (p >= 0)
++				el->id.handle = super->pd[p]->id.handle;
++			if (d) {
++				d->rejoin = 1;
++				d->md_failed = 0;
++				d->spare_failed = 0;
++				d->write_failed = 0;
++			}
++		}
++		if (!amd_slot_usable(v, i) || !d || d->fd < 0)
++			state = AMD_LD_STATE_CRITICAL;
++	}
++	v->ld->state = __cpu_to_le32(state);
++	super->config_dirty = 1;
++	amd_reparse(super);
++}
++
+ static int amd_container_enough(struct amd_super *super)
+ {
+ 	int vol, most = -1, any = 0;
+@@ -6434,6 +6637,12 @@ static struct mdinfo *container_content_amd(struct supertype *st,
+ 	 */
+ 	if (!super)
+ 		return NULL;
++	if (st->force && super->packet) {
++		amd_force_volumes(st);
++		super = st->sb;
++		if (!super)
++			return NULL;
++	}
+ 	for (vol = 0; vol < super->nvol; vol++) {
+ 		struct amd_vol *v = &super->vol[vol];
+ 		struct mdinfo *this;
+@@ -11857,6 +12066,132 @@ static void amd_kill_volume(struct supertype *st,
+ 	dprintf("volume %d deleted\n", u->vol);
+ }
+ 
++/* amd_mdmon_recorded of RECOVER: the members are in service */
++static int amd_recovered(struct amd_super *super, const void *arg)
++{
++	const struct amd_update_recover *u = arg;
++	const struct amd_vol *v = amd_vol_by_id(super, u->id);
++	int i;
++
++	if (!v)
++		return 0;
++	for (i = 0; i < v->nel; i++)
++		if ((u->slots & (1ULL << i)) && !amd_slot_usable(v, i))
++			return 0;
++	return 1;
++}
++
++/*
++ * mdadm -A --force (st->force, Assemble.c): each volume of the container
++ * that does not run and cannot get the members it needs back in service
++ * (amd_force_slots), recorded before md is given the volume - by mdmon if
++ * it runs for the container, else here, the container held O_EXCL as
++ * Kill_subarray holds it - so that mdmon, the BIOS and the AMD drivers see
++ * the volume as md runs it.  The container is read again then.
++ */
++static void amd_force_volumes(struct supertype *st)
++{
++	struct amd_super *super = st->sb;
++	int mdmon = mdmon_running(st->container_devnm);
++	int vol, i, fd = -1, tried = 0;
++	struct amd_update_recover u;
++	char sub[16];
++
++	for (vol = 0; vol < super->nvol; vol++) {
++		struct amd_vol *v = &super->vol[vol];
++
++		snprintf(sub, sizeof(sub), "%d", vol);
++		if (is_subarray_active(sub, st->container_devnm))
++			continue;
++		memset(&u, 0, sizeof(u));
++		u.slots = amd_force_slots(super, v);
++		if (!u.slots)
++			continue;
++		if (!mdmon && !tried) {
++			fd = open_dev_excl(st->container_devnm);
++			if (!is_fd_valid(fd)) {
++				pr_err("/dev/%s is busy: no member forced back into its volumes\n",
++				       st->container_devnm);
++				return;
++			}
++		}
++		tried = 1;
++		for (i = 0; i < v->nel; i++) {
++			struct amd_disk *d = amd_find_disk(super,
++					__le64_to_cpu(v->el[i].id.id));
++			char *name;
++
++			if (!(u.slots & (1ULL << i)) || !d)
++				continue;
++			name = map_dev(d->major, d->minor, 0);
++			pr_err("subarray-%d: member %d (%s), recorded %s, back in service (--force)\n",
++			       vol, i, name ? name : "its disk",
++			       __le32_to_cpu(v->el[i].flags) & AMD_ELEMENT_FAILED ?
++			       "failed" : "missing");
++		}
++		u.type = AMD_UPDATE_RECOVER;
++		u.vol = vol;
++		u.id = __le64_to_cpu(v->ld->id.id);
++		if (mdmon) {
++			struct amd_update_recover *m = xmalloc(sizeof(*m));
++
++			*m = u;
++			st->update_tail = &st->updates;
++			append_metadata_update(st, m, sizeof(*m));
++			if (amd_mdmon_recorded(st, amd_recovered, &u) > 0)
++				pr_err("mdmon did not record subarray-%d (see dmesg)\n",
++				       vol);
++		} else {
++			amd_recover_slots(super, v, u.slots);
++		}
++	}
++	if (!tried)
++		return;
++	if (!mdmon) {
++		super->legacy_checked = 1;
++		amd_repair_legacy(super, 1);	/* as -C does: see amd_repair_legacy */
++		amd_write_changed(super);
++		close(fd);
++	}
++	/* what is on the disks now, recorded or not */
++	fd = open_dev(st->container_devnm);
++	if (!is_fd_valid(fd) || load_container_amd(st, fd, NULL) != 0)
++		pr_err("cannot read /dev/%s again\n", st->container_devnm);
++	close_fd(&fd);
++}
++
++/*
++ * RECOVER (monitor): members mdadm -A --force puts back in service before
++ * it starts the volume (amd_force_volumes).  Not if the volume runs, nor if
++ * it or the members changed meanwhile: the kernel log says so, and mdadm
++ * finds them still out of service (amd_mdmon_recorded).
++ */
++static void amd_recover_update(struct supertype *st,
++			       const struct amd_update_recover *u)
++{
++	struct amd_super *super = st->sb;
++	struct amd_vol *v;
++	int i;
++
++	if (u->vol < 0 || u->vol >= super->nvol ||
++	    __le64_to_cpu(super->vol[u->vol].ld->id.id) != u->id ||
++	    amd_vol_array(st, u->vol)) {
++		amd_kmsg("cannot force subarray-%d together: it changed or started meanwhile",
++			 u->vol);
++		return;
++	}
++	v = &super->vol[u->vol];
++	for (i = 0; i < v->nel; i++)
++		if ((u->slots & (1ULL << i)) && !amd_forceable(super, v, i)) {
++			amd_kmsg("cannot force member %d of subarray-%d back: it changed meanwhile",
++				 i, u->vol);
++			return;
++		}
++	amd_recover_slots(super, v, u->slots);
++	amd_kmsg("subarray-%d: members recorded failed or missing are back in service (mdadm --force)",
++		 u->vol);
++}
++
+ /* the volume number of member array @devnm (its metadata_version: "/md127/1"), or -1 */
+ static int amd_devnm_volume(struct amd_super *super, char *devnm)
+ {
+@@ -15140,6 +15475,7 @@ static const unsigned int amd_update_size[] = {
+ 	[AMD_UPDATE_MIGRATE]	= sizeof(struct amd_update_migrate),
+ 	[AMD_UPDATE_FORGET]	= sizeof(struct amd_update_disk),
+ 	[AMD_UPDATE_TAKEOVER]	= sizeof(struct amd_update_disk),
++	[AMD_UPDATE_RECOVER]	= sizeof(struct amd_update_recover),
+ };
+ 
+ /*
+@@ -15166,8 +15502,8 @@ static int amd_update_type(const struct metadata_update *update)
+ 
+ /*
+  * The updates mdadm sends (--create, --add, --kill-subarray,
+- * --update-subarray, spare roles, --grow, --zero-superblock); mdmon makes
+- * the others itself.
++ * --update-subarray, spare roles, --grow, --zero-superblock, -A --force);
++ * mdmon makes the others itself.
+  */
+ static int amd_prepare_update(struct supertype *st,
+ 			      struct metadata_update *update)
+@@ -15193,6 +15529,7 @@ static int amd_prepare_update(struct supertype *st,
+ 	case AMD_UPDATE_MIGRATE:
+ 	case AMD_UPDATE_FORGET:
+ 	case AMD_UPDATE_TAKEOVER:
++	case AMD_UPDATE_RECOVER:
+ 		break;
+ 	default:
+ 		return 0;
+@@ -15535,6 +15872,9 @@ static void amd_process_update(struct supertype *st,
+ 	case AMD_UPDATE_TAKEOVER:
+ 		amd_takeover_update(st, buf);
+ 		break;
++	case AMD_UPDATE_RECOVER:
++		amd_recover_update(st, buf);
++		break;
+ 	}
+ }
+ 
+-- 
+2.47.3
+

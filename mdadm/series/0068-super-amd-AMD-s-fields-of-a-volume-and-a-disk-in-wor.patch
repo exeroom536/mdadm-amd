@@ -1,0 +1,272 @@
+From 3847e6b9b714079064d8911c95e5eedebecdeba4 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 01:24:09 +0500
+Subject: [PATCH 068/145] super-amd: AMD's fields of a volume and a disk in
+ words in -E and -D
+
+--examine gave the State of a PD and an LD, the Attribute and the task
+of a volume as numbers only.  Say them in the words of the AMD enums
+(rcblob 9.3.3 DWARF: RC_DeviceState, RC_LogicalDeviceState,
+RC_TransformTypes, RC_TransformState) and of the Attribute bits the
+AMD driver reads; show PreferReadElement and TaskPriority too.  --detail
+of a volume says its AMD state, task and cache, and how many dedicated
+spares it has.  Nothing is written; the lines tests read stay as they
+were.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 177 ++++++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 172 insertions(+), 5 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 2db826c0..7541e762 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -100,6 +100,11 @@
+ 
+ /* Attribute bits */
+ #define AMD_ATTR_BITMAP		0x1	/* the volume keeps a write-intent bitmap */
++/* the rest only shown by --examine (rcblob 9.3.3) */
++#define AMD_ATTR_BITMAP_CHECK	0x4	/* bits set in it: a check is due (RC_ConfigBitmap) */
++#define AMD_ATTR_RAID5_RMW	0x100	/* RAID5 stripe writes (RC_DetermineRAID56StripeType) */
++#define AMD_ATTR_HIDDEN		0x200	/* not shown to the OS (RC_STH_SyncLogicalArrays @00102460) */
++#define AMD_ATTR_SCAN		0x400	/* background array scan (RC_GetNextArrayScanDevice @001907a0) */
+ 
+ /* RC_LogicalDevice.Cache: the AMD driver's cache (RAIDCoreDxe FUN_0001d234, FUN_000158d4) */
+ #define AMD_CACHE_READ		0x80000000	/* menu "Read Cache": read-ahead */
+@@ -927,6 +932,69 @@ static const char *amd_pd_type_name(__u32 type)
+ 	}
+ }
+ 
++/*
++ * The words of the AMD enums for --examine and --detail (rcblob 9.3.3
++ * DWARF: RC_DeviceState, RC_LogicalDeviceState, RC_TransformTypes,
++ * RC_TransformState); NULL for a value they do not have.
++ */
++static const char *amd_pd_state_name(__u32 state)
++{
++	switch (state) {
++	case AMD_DEV_STATE_ONLINE:	return "online";
++	case AMD_DEV_STATE_OFFLINE:	return "offline";
++	case 0x3002:			return "SMART error";
++	case 0x3003:			return "new";
++	case 0x3004:			return "locked";
++	default:			return NULL;
++	}
++}
++
++static const char *amd_ld_state_name(__u32 state)
++{
++	switch (state) {
++	case AMD_LD_STATE_NORMAL:	return "normal";
++	case AMD_LD_STATE_CRITICAL:	return "critical";
++	case AMD_LD_STATE_OFFLINE:	return "offline";
++	case 0x203:			return "outdated";
++	case AMD_LD_STATE_LOCKED:	return "locked";
++	default:			return NULL;
++	}
++}
++
++static const char *amd_transform_name(__u32 type)
++{
++	switch (type) {
++	case AMD_TRANSFORM_NORMAL:		return "migration";
++	case AMD_TRANSFORM_CREATE_REDUNDANCY:	return "initialization";
++	case AMD_TRANSFORM_CHECK_REDUNDANCY:	return "consistency check";
++	case 0x5357:				return "copy";
++	case AMD_TRANSFORM_RESTORE_SEGMENTS:	return "rebuild";
++	case 0x5359:				return "bitmap check";
++	case 0x535a:				return "bitmap flush";
++	case 0x535b:				return "zeroing";
++	case 0x535c:				return "secure erase";
++	case 0x535d:				return "quick sync";
++	case 0x535e:				return "tier page move";
++	default:				return NULL;
++	}
++}
++
++static const char *amd_transform_state_name(__u32 state)
++{
++	switch (state) {
++	case AMD_TRANSFORM_STARTED:	return "started";
++	case 0xa1a2:			return "paused";
++	case 0xa1a3:			return "shut down";
++	case AMD_TRANSFORM_FAILED:	return "failed";
++	case 0xa1a5:			return "stopped";
++	case AMD_TRANSFORM_COMPLETED:	return "completed";
++	case 0xa1a7:			return "not completed";
++	case 0xa1a8:			return "removed";
++	case 0xa1a9:			return "background scan";
++	default:			return NULL;
++	}
++}
++
+ static int amd_element_usable(const struct amd_element *el)
+ {
+ 	return el->id.id && !(__le32_to_cpu(el->flags) & AMD_ELEMENT_UNUSABLE);
+@@ -6183,12 +6251,71 @@ static const char *amd_element_note(const struct amd_vol *v, int i)
+ 	return " (out of service)";
+ }
+ 
++/*
++ * The AMD task of @ld in words, or "none (last: ...)".  TransformPercentDone
++ * only if set: mdmon, as the AMD driver, sets it once a migration is copied
++ * (amd_grow_copied); the progress is md's (--detail) and the transform
++ * log's (--examine, "Migration").
++ */
++static void amd_print_task(const struct amd_ld *ld)
++{
++	__u32 type = __le32_to_cpu(ld->transform_type);
++	__u32 last = __le32_to_cpu(ld->last_operation);
++	__u32 state = __le32_to_cpu(ld->transform_state);
++	__u32 done = __le32_to_cpu(ld->transform_percent);
++	const char *name = amd_transform_name(type ? type : last);
++	const char *sname = amd_transform_state_name(state);
++
++	if (!type && !last) {
++		printf("none\n");
++		return;
++	}
++	printf("%s%s", type ? "" : "none (last: ", name ? name : "unknown");
++	/* 0 is RC_TRANSFORM_NOT_INITIALIZE: nothing to say */
++	if (sname)
++		printf(", %s", sname);
++	else if (state)
++		printf(", state 0x%x", state);
++	if (type && done)
++		printf(", %u%% done", done * 100 / AMD_PERCENT_DONE);
++	printf("%s\n", type ? "" : ")");
++}
++
++/* the Attribute bits of a volume in words */
++static void amd_print_attribute(__u32 attr)
++{
++	static const struct {
++		__u32 bit;
++		const char *name;
++	} bits[] = {
++		{ AMD_ATTR_BITMAP, "AMD bitmap" },
++		{ AMD_ATTR_BITMAP_CHECK, "bitmap check due" },
++		{ AMD_ATTR_RAID5_RMW, "RAID5 read-modify-write" },
++		{ AMD_ATTR_HIDDEN, "hidden from the OS" },
++		{ AMD_ATTR_SCAN, "background scan" },
++	};
++	__u32 rest = attr;
++	unsigned int i;
++	int n = 0;
++
++	printf("           Attribute : 0x%x", attr);
++	for (i = 0; i < ARRAY_SIZE(bits); i++)
++		if (attr & bits[i].bit) {
++			printf("%s%s", n++ ? ", " : " (", bits[i].name);
++			rest &= ~bits[i].bit;
++		}
++	if (rest)
++		printf("%sother 0x%x", n++ ? ", " : " (", rest);
++	printf("%s\n", n ? ")" : "");
++}
++
+ static void amd_print_volume(struct amd_super *super, int vol)
+ {
+ 	struct amd_vol *v = &super->vol[vol];
+ 	struct amd_ld *ld = v->ld;
+ 	const struct amd_dev_id *sp = amd_ld_spares(ld);
+ 	char name[AMD_NAME_LEN + 1], nbuf[64];
++	const char *state;
+ 	unsigned int from;
+ 	int i, uuid[4];
+ 
+@@ -6219,10 +6346,12 @@ static void amd_print_volume(struct amd_super *super, int vol)
+ 	printf("          Array Size : %llu sectors (%llu MiB)\n",
+ 	       (unsigned long long)__le64_to_cpu(ld->capacity),
+ 	       (unsigned long long)__le64_to_cpu(ld->capacity) / AMD_MIB);
+-	printf("               State : 0x%x%s\n", __le32_to_cpu(ld->state),
+-	       __le32_to_cpu(ld->state) == AMD_LD_STATE_NORMAL ? " (normal)" :
++	state = amd_ld_state_name(__le32_to_cpu(ld->state));
++	printf("               State : 0x%x%s%s%s\n", __le32_to_cpu(ld->state),
++	       state ? " (" : "", state ? state : "",
+ 	       __le32_to_cpu(ld->state) == AMD_LD_STATE_LOCKED ?
+-	       " (locked: a member had an ATA password set, AMD driver 9.3.3.291)" : "");
++	       ": a member had an ATA password set, AMD driver 9.3.3.291)" :
++	       state ? ")" : "");
+ 	/* the AMD driver's own cache; md has none, Linux reads through its page cache */
+ 	printf("    AMD driver cache : read %s, write %s\n",
+ 	       __le32_to_cpu(ld->cache) & AMD_CACHE_READ ? "ahead" : "on request",
+@@ -6289,6 +6418,21 @@ static void amd_print_volume(struct amd_super *super, int vol)
+ 		       __le16_to_cpu(sp[i].handle),
+ 		       __le64_to_cpu(sp[i].id) == super->disks->device_id ?
+ 		       " <- this disk" : "");
++	/* the rest of AMD's fields last: scripts read the lines above by their place */
++	printf("            AMD Task : ");
++	amd_print_task(ld);
++	amd_print_attribute(__le32_to_cpu(ld->attribute));
++	/* rcblob RC_MapMirrorRead @001547b0: 0 picks a mirror by the heads, N reads mirror N - 1 */
++	if (v->level == 1 || v->level == 10) {
++		__u32 prefer = __le32_to_cpu(ld->prefer_read_element);
++
++		if (prefer)
++			printf("     AMD Prefer Read : mirror %u\n", prefer - 1);
++		else
++			printf("     AMD Prefer Read : any mirror\n");
++	}
++	/* how fast the AMD driver runs its tasks (RC_GenDelay): the BIOS menu writes 0x14 */
++	printf("   AMD Task Priority : 0x%x\n", __le32_to_cpu(ld->task_priority));
+ }
+ 
+ static void examine_super_amd(struct supertype *st, char *homehost)
+@@ -6329,13 +6473,19 @@ static void examine_super_amd(struct supertype *st, char *homehost)
+ 	printf("     Index         Device ID  Handle  Type    State    Size (MiB)\n");
+ 	for (i = 0; i < super->npd; i++) {
+ 		struct amd_pd *pd = super->pd[i];
++		__u32 state = __le32_to_cpu(pd->device_state);
++		const char *sname = amd_pd_state_name(state);
+ 
+-		printf("     %5d  %016llx  %6u  %-6s  0x%04x  %11llu%s%s\n", i,
++		/* the state in words where it is not the usual online */
++		printf("     %5d  %016llx  %6u  %-6s  0x%04x  %11llu%s%s%s%s\n", i,
+ 		       (unsigned long long)__le64_to_cpu(pd->id.id),
+ 		       __le16_to_cpu(pd->id.handle),
+ 		       amd_pd_type_name(__le32_to_cpu(pd->device_type)),
+-		       __le32_to_cpu(pd->device_state),
++		       state,
+ 		       (unsigned long long)__le64_to_cpu(pd->capacity) / AMD_MIB,
++		       state == AMD_DEV_STATE_ONLINE ? "" : "  ",
++		       state == AMD_DEV_STATE_ONLINE ? "" :
++		       sname ? sname : "unknown state",
+ 		       __le32_to_cpu(pd->spare_info) & AMD_SPARE_GLOBAL ?
+ 		       "  global spare" : "",
+ 		       __le64_to_cpu(pd->id.id) == disk->device_id ?
+@@ -6409,6 +6559,8 @@ static void detail_super_amd(struct supertype *st, char *homehost,
+ 	char nbuf[64];
+ 	int uuid[4];
+ 
++	int vol = subarray ? (int)strtoul(subarray, NULL, 10) : super->current_vol;
++
+ 	amd_subarray_uuid(st, subarray, uuid);
+ 	printf("\n              UUID : %s\n", amd_uuid_text(uuid, nbuf));
+ 	if (!subarray && super->current_vol < 0) {
+@@ -6417,6 +6569,21 @@ static void detail_super_amd(struct supertype *st, char *homehost,
+ 		printf("        Generation : %llu\n",
+ 		       (unsigned long long)super->generation);
+ 		printf("           Volumes : %d\n", super->nvol);
++	} else if (vol >= 0 && vol < super->nvol) {
++		/* what the AMD BIOS and driver have of the volume (-E: all of it) */
++		const struct amd_ld *ld = super->vol[vol].ld;
++		const char *state = amd_ld_state_name(__le32_to_cpu(ld->state));
++
++		printf("         AMD State : %s (0x%x)\n", state ? state : "none",
++		       __le32_to_cpu(ld->state));
++		printf("          AMD Task : ");
++		amd_print_task(ld);
++		printf("         AMD Cache : read %s, write %s\n",
++		       __le32_to_cpu(ld->cache) & AMD_CACHE_READ ? "ahead" : "on request",
++		       __le32_to_cpu(ld->cache) & AMD_CACHE_WRITE_BACK ? "back" : "through");
++		if (ld->spare_count)
++			printf("  Dedicated Spares : %u\n",
++			       __le32_to_cpu(ld->spare_count));
+ 	}
+ }
+ 
+-- 
+2.47.3
+

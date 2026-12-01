@@ -1,8 +1,8 @@
-From 0b0a4b473810ea423ee805702ce4bce6d9ec99d9 Mon Sep 17 00:00:00 2001
+From edb6c06ca62a05fa972d5a7522249d5521ec65a8 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:13 +0500
-Subject: [PATCH 15/62] Incremental: let metadata place a device by the arrays
- assembled
+Subject: [PATCH 015/145] Incremental: let metadata place a device by the
+ arrays assembled
 
 Incremental() picks the container for a device by the UUID that
 getinfo_super() gave before the map was locked.  Metadata that records

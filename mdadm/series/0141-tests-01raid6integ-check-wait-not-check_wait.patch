@@ -1,0 +1,32 @@
+From 960302bdc8776a110d1da5bdae84625e29b319d4 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 20:26:10 +0500
+Subject: [PATCH 141/145] tests/01raid6integ: check wait, not check_wait
+
+eb14412b ("tests/01r5integ, tests/01raid6integ: fix state check")
+calls check_wait in 01raid6integ, and there is no such function: the
+test is sourced under set -e, so it stops there with "check_wait:
+command not found" after the first re-add, on every run.  01r5integ,
+changed by the same commit, calls check wait.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ tests/01raid6integ | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tests/01raid6integ b/tests/01raid6integ
+index 526d2f4f..d5776351 100644
+--- a/tests/01raid6integ
++++ b/tests/01raid6integ
+@@ -50,7 +50,7 @@ do
+        while ! (check state 'U*_U*'); do check wait; sleep 0.2; done
+     done
+     mdadm $md0 -a $second
+-    check_wait
++    check wait
+     check state 'UUUUU'
+     totest="$totest $second"
+   done
+-- 
+2.47.3
+

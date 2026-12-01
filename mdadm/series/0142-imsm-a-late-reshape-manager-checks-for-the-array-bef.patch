@@ -1,0 +1,64 @@
+From d764c672f786ade4248803b94fbd261e6165df21 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 02:25:44 +0500
+Subject: [PATCH 142/145] imsm: a late reshape manager checks for the array
+ before each unit
+
+imsm_manage_reshape() checks that the members it was given are still in
+the array after md has moved a unit ("imsm: a late reshape manager
+leaves an array assembled again alone").  The checkpoint after it waits
+for mdmon, though (save_checkpoint_imsm() -> write_imsm_migr_rec() ->
+flush_metadata_updates()).  Stopped there, with the volume stopped and
+assembled again meanwhile, the late manager went on to the next unit of
+the array that was: it set suspend_lo/hi - and then sync_max in
+wait_for_reshape_imsm() - of the array assembled again under the name,
+before it saw that it was not its own.  The window was the one a unit
+back (a test in a VM, IMSM, 1 in about 8 runs: its own manager's
+12288..18432 set to 6144..12288; strace of the late manager: pselect6 on
+the mdmon socket, SIGCONT, suspend_lo 6144, suspend_hi 12288, then
+Grow.c's "was stopped and assembled again meanwhile").  A sync_max set
+below where its own manager let md on would hold md there, and that
+manager wait for it for ever.
+
+Check for the members at the start of each unit as well - before the
+copy area of the critical stripes - and before the window, after the
+checkpoint of the copy area.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-intel.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/super-intel.c b/super-intel.c
+index 71b9f018..5c80613c 100644
+--- a/super-intel.c
++++ b/super-intel.c
+@@ -12735,6 +12735,15 @@ static int imsm_manage_reshape(
+ 			* current_migr_unit(migr_rec);
+ 		unsigned long long border;
+ 
++		/*
++		 * A checkpoint waits for mdmon (flush_metadata_updates()).
++		 * Stopped meanwhile, the array may be assembled again under
++		 * its name, its own manager going on with it: its copy area,
++		 * window and sync_max are not this one's to set.
++		 */
++		if (!sysfs_members_still_in(reshape->members))
++			goto abort;
++
+ 		/* Check that array hasn't become failed.
+ 		 */
+ 		degraded = check_degradation_change(sra, fds, degraded);
+@@ -12812,6 +12821,9 @@ static int imsm_manage_reshape(
+ 		/* limit next step to array max position */
+ 		if (next_step > max_position)
+ 			next_step = max_position;
++		/* after the checkpoint of the copy area, as above */
++		if (!sysfs_members_still_in(reshape->members))
++			goto abort;
+ 		sysfs_set_num(sra, NULL, "suspend_lo", sra->reshape_progress);
+ 		sysfs_set_num(sra, NULL, "suspend_hi", next_step);
+ 		sra->reshape_progress = next_step;
+-- 
+2.47.3
+

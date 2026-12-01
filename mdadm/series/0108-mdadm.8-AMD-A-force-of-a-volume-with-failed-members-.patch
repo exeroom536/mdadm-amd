@@ -1,0 +1,45 @@
+From 95e62759b83e86d0e3813eeb194c4ef2e2793a56 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 02:54:04 +0500
+Subject: [PATCH 108/145] mdadm.8: AMD -A --force of a volume with failed
+ members, deleted volumes in --examine
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index e4b6e12e..a546169d 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -437,6 +437,26 @@ it is started without it only with
+ .BR \-\-run ,
+ and the disk is then rebuilt.
+ .IP
++A volume that cannot run because AMD records members of it as failed or
++missing while their disks are there (a RAID5 that lost two disks to a
++cable fault, one after the other) is started by
++.B "\-\-assemble \-\-force"
++of it from the container: as many of those members as it needs go back
++in service, those that left it last first, and the configuration records
++it, as AMD's
++.B "rcadm \-\-recover\-array"
++does (which takes back all of them, the data of one that left first old).
++An array already set up inactive for it has to be stopped first.
++.IP
++.B \-\-examine
++of a disk lists the volumes deleted from the configuration that its
++configuration history (the ring of packets) still holds where no volume
++lies now, with the
++.B "\-\-create \-\-assume\-clean"
++command that makes each again over its data, as AMD recreates a deleted
++array with its data left alone; the disks are named by their Device IDs,
++in that order.
++.IP
+ Disks are taken only behind controllers the firmware uses for
+ RAID (EFI variable
+ .BR AMD_RAID ),
+-- 
+2.47.3
+

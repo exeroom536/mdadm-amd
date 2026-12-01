@@ -1,0 +1,43 @@
+From 1dc7f4373f1ee2fcc9f2d1b9995534c85dba8cae Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 11:41:39 +0500
+Subject: [PATCH 121/145] mdadm.8: amd - a RAIDABLE made a RAID0
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index e9fac097..7f8dd1b2 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -382,6 +382,14 @@ uses, without
+ .B "\-\-grow \-\-raid\-devices=2"
+ of it makes it a RAID1 of two onto a spare of the container, as the AMD
+ migration does.
++.B "\-\-grow \-\-level=0"
++of it, then
++.BR "\-\-grow \-\-raid\-devices=N" ,
++makes it a RAID0 of N, as the AMD migration (rcadm -T -r0) does: md takes
++the RAID1 of one over as a RAID0 of one first (to AMD the volume is still
++the RAIDABLE, and it is one again when assembled), then it gets disks
++from the spares of the container as any RAID0 below, its data moving 9
++MiB down on each disk.
+ .B \-\-grow \-\-size
+ of a RAID1, RAID10 or RAID5 volume makes it larger in place, into the free
+ space right behind its members on each disk, and
+@@ -3028,6 +3036,10 @@ supported by the container, and the conversion is on of those listed
+ above.  In an AMD RAID container the changes supported are
+ .B "\-\-raid\-devices=2"
+ of a RAIDABLE volume, which makes it a RAID1,
++.B "\-\-level=0"
++and then
++.B \-\-raid\-devices
++of a RAIDABLE volume, which make it a RAID0,
+ .B \-\-size
+ of a RAID1, RAID10 or RAID5 volume,
+ .B "\-\-level=10"
+-- 
+2.47.3
+

@@ -1,0 +1,132 @@
+From 9910c36d1691dee6848e99839bb7e740e2102a0d Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 13:03:05 +0500
+Subject: [PATCH 117/145] super-amd: give global spares to other arrays of a
+ spare group (getinfo_super_disks)
+
+mdadm --monitor moves a spare to a degraded array of the same spare
+group or domain; from a container it takes one only with the format's
+getinfo_super_disks (container_choose_spare), which AMD did not have: an
+AMD container took spares (previous patch) but gave none.
+
+getinfo_super_disks_amd lists the disks of the container, state 0 for a
+spare it may give: an AMD global hot spare (SpareInfo 0x100 in its PD),
+here and up to date, nobody's dedicated spare, in no volume (a global
+spare rebuilt onto keeps 0x100) - the disks the AMD driver rebuilds any
+volume onto.  A dedicated spare is its volume's; a Ready disk (initialized,
+no spare) is no spare to AMD; both stay.  The others are ACTIVE (failed
+members FAULTY), none SYNC: the monitor counts the in-sync disks of a
+container against the working members of one of its arrays to tell that
+mdmon took a spare meanwhile - right for IMSM, whose volumes are on all
+its disks, wrong for AMD's, which are on some.  Without SYNC that guard
+does nothing for AMD; the check that the container has a spare of its
+own still holds (a Ready disk is none).
+
+A spare moved out is removed from the container as with mdadm --remove:
+its global role goes (PD and label SpareInfo 0, subarray_spare_amd), so
+the firmware no longer takes it for a spare of the set.  mdadm.8 says so
+in the paragraph on spares plugged in.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  |  6 +++++-
+ super-amd.c | 59 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 64 insertions(+), 1 deletion(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index fc358329..3c46c4de 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -554,7 +554,11 @@ the member); a smaller one can still be added with
+ .B "mdadm \-\-monitor"
+ moves a spare of another array of the same
+ .B spare\-group
+-or domain into the container by the same rule.
++or domain into the container by the same rule, and gives a global hot
++spare of the container that is in no volume to a degraded array of
++them; the disk leaves the container no longer a spare, as with
++.BR \-\-remove .
++Dedicated hot spares and initialized disks that are no spares stay.
+ .IP
+ TRIM reaches a RAID1 or RAID10 volume only while every member reads
+ zeroes after it, and never a RAID5 volume, as with the AMD driver: mdmon
+diff --git a/super-amd.c b/super-amd.c
+index 67cb8312..4cbcdb37 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -16745,6 +16745,64 @@ static mdadm_status_t get_spare_criteria_amd(struct supertype *st,
+ 	return MDADM_STATUS_SUCCESS;
+ }
+ 
++/*
++ * @d is a spare the container may give another array of its spare group
++ * (mdadm --monitor): a global hot spare as amd_free_spare takes one - in
++ * its PD, here and up to date, nobody's dedicated spare - and in no volume
++ * (a global spare rebuilt onto stays one in its PD).  Not a dedicated spare:
++ * its volume's only.  Not a Ready disk: AMD rebuilds onto spares only.
++ */
++static int amd_spare_to_give(struct amd_super *super, const struct amd_disk *d)
++{
++	int p = amd_pd_index(super, d->device_id);
++
++	return p >= 0 &&
++	       (__le32_to_cpu(super->pd[p]->spare_info) & AMD_SPARE_GLOBAL) &&
++	       amd_pd_usable(super->pd[p], d) && amd_disk_current(super, d) &&
++	       amd_dedicated_owner(super, d->device_id) < 0 &&
++	       !amd_disk_in_volumes(super, d->device_id);
++}
++
++/*
++ * The disks of the container, for mdadm --monitor moving spares between
++ * the arrays of a spare group (container_choose_spares): state 0 for a
++ * spare it may give (amd_spare_to_give), ACTIVE for the others; moved out,
++ * a global spare loses its role (subarray_spare_amd).  Failed members are
++ * FAULTY.  None is SYNC: the monitor counts the in-sync disks of a
++ * container against the members of one of its arrays to tell that mdmon
++ * has just taken a spare (as IMSM lays every volume on all its disks), and
++ * AMD volumes are on some of them.  A container to which the monitor
++ * would move a spare is so seen to have one of its own only if it is a
++ * spare to give - a Ready disk is not one to rebuild onto.
++ */
++static struct mdinfo *getinfo_super_disks_amd(struct supertype *st)
++{
++	struct amd_super *super = st->sb;
++	struct mdinfo *info, *dev;
++	struct amd_disk *d;
++	int n = 0;
++
++	if (!super || !super->disks)
++		return NULL;
++	info = xcalloc(1, sizeof(*info));
++	for (d = super->disks; d; d = d->next) {
++		if (d->removed || (!d->major && !d->minor))
++			continue;
++		dev = xcalloc(1, sizeof(*dev));
++		dev->disk.number = n++;
++		dev->disk.major = d->major;
++		dev->disk.minor = d->minor;
++		dev->disk.raid_disk = -1;
++		if (amd_disk_failed(super, d->device_id))
++			dev->disk.state = 1 << MD_DISK_FAULTY;
++		else if (!amd_spare_to_give(super, d))
++			dev->disk.state = 1 << MD_DISK_ACTIVE;
++		dev->next = info->devs;
++		info->devs = dev;
++	}
++	return info;
++}
++
+ /*
+  * Spare roles from mdadm (subarray_spare_amd): a dedicated hot spare of a
+  * volume assigned or unassigned (the menu's Manage Dedicated Hot Spares and
+@@ -18217,6 +18275,7 @@ struct superswitch super_amd = {
+ 	.subarray_replace = subarray_replace_amd,
+ 	.load_container	= load_container_amd,
+ 	.get_spare_criteria = get_spare_criteria_amd,
++	.getinfo_super_disks = getinfo_super_disks_amd,
+ 	.match_home	= match_home_amd,
+ 	.uuid_from_super = uuid_from_super_amd,
+ 	.getinfo_super	= getinfo_super_amd,
+-- 
+2.47.3
+

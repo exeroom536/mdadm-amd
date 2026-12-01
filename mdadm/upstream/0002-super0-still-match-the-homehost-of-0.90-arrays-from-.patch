@@ -1,4 +1,4 @@
-From 59f2613d597d13272217f68abaec628b9ee3c3d1 Mon Sep 17 00:00:00 2001
+From 456d65bbd3a4f4437422f966e8ece2ece1dee46b Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 12 Nov 2026 12:51:17 +0500
 Subject: [PATCH 2/2] super0: still match the homehost of 0.90 arrays from
@@ -35,7 +35,7 @@ Found and written by Claude Opus 5.5, an AI model by Anthropic.
  1 file changed, 56 insertions(+), 24 deletions(-)
 
 diff --git a/super0.c b/super0.c
-index 36588347..7f40d848 100644
+index 8cc4ebd2..7c5f0885 100644
 --- a/super0.c
 +++ b/super0.c
 @@ -78,6 +78,57 @@ static void super0_swap_endian(struct mdp_superblock_s *sb)
@@ -95,8 +95,8 @@ index 36588347..7f40d848 100644
 +
  static void examine_super0(struct supertype *st, char *homehost)
  {
- 	mdp_super_t *sb = st->sb;
-@@ -95,14 +146,8 @@ static void examine_super0(struct supertype *st, char *homehost)
+ 	unsigned long expected_csum = 0;
+@@ -96,14 +147,8 @@ static void examine_super0(struct supertype *st, char *homehost)
  	if (sb->minor_version >= 90) {
  		printf("           UUID : %08x:%08x:%08x:%08x", sb->set_uuid0,
  		       sb->set_uuid1, sb->set_uuid2, sb->set_uuid3);
@@ -113,7 +113,7 @@ index 36588347..7f40d848 100644
  		printf("\n");
  	} else
  		printf("           UUID : %08x\n", sb->set_uuid0);
-@@ -366,14 +411,8 @@ static void detail_super0(struct supertype *st, char *homehost, char *subarray)
+@@ -368,14 +413,8 @@ static void detail_super0(struct supertype *st, char *homehost, char *subarray)
  		       sb->set_uuid2, sb->set_uuid3);
  	else
  		printf("%08x", sb->set_uuid0);
@@ -130,7 +130,7 @@ index 36588347..7f40d848 100644
  	printf("\n            Events : %d.%d\n\n", sb->events_hi, sb->events_lo);
  }
  
-@@ -390,17 +429,10 @@ static void brief_detail_super0(struct supertype *st, char *subarray)
+@@ -392,17 +431,10 @@ static void brief_detail_super0(struct supertype *st, char *subarray)
  
  static int match_home0(struct supertype *st, char *homehost)
  {

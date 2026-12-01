@@ -1,0 +1,159 @@
+From acfc854f3edeadd049ad1f2a9c9a9737776f493a Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 15:27:47 +0500
+Subject: [PATCH 127/145] super-amd: set a write cache the AMD label has on, as
+ the AMD driver does
+
+The AMD driver sets the disk's write cache as its label has it each time
+it starts, on as well as off (rcraid 9.3.3-00302: a cache turned off by
+hand, the label 0x05 or 0x07 - rcadm -M -cd w/rw - was on again after
+insmod).  mdmon now does the same: cache_type "write back" for a disk
+whose label has it on, "write through" for one that has it off, as a
+volume starts and for each disk that joins later.  A cache as the disk
+has it (0x8, what a new label has) is still left alone, as the AMD driver
+leaves it, and so are NVMe and a disk sd says has no cache.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  | 13 +++++++------
+ super-amd.c | 52 ++++++++++++++++++++++++++++------------------------
+ 2 files changed, 35 insertions(+), 30 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index a1a87fcd..34dfd698 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -603,13 +603,14 @@ and
+ .B \-\-detail
+ show the name as AMD has it.
+ .IP
+-A disk's write cache that the AMD software turned off for it ("Change
+-Cache Properties for Disks", kept in the disk's RAIDCore label) is turned
+-off by mdmon as well, through the disk's
++A disk's write cache that the AMD software turned off or on for it
++("Change Cache Properties for Disks", kept in the disk's RAIDCore label)
++is set so by mdmon as well, through the disk's
+ .B scsi_disk/*/cache_type
+-("write through"), as the AMD driver does each time it starts; the kernel
+-log says so.  A cache left as the disk has it, or turned on, is not
+-changed, nor is read-ahead (hdparm \-A sets that) or an NVMe disk.
++("write through" or "write back"), as the AMD driver does each time it
++starts; the kernel log says so.  A cache left as the disk has it (a new
++label) is not changed, nor is read-ahead (hdparm \-A sets that) or an
++NVMe disk.
+ .B \-\-examine
+ shows the setting of the disk.
+ .IP
+diff --git a/super-amd.c b/super-amd.c
+index 620b599f..35aaeace 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -10146,24 +10146,29 @@ static void amd_add_pd(struct supertype *st, const struct amd_update_disk *u,
+ }
+ 
+ /*
+- * The write cache of disk @major:@minor goes off if its label has it off
+- * (AMD_DF_*): as the AMD driver turns it off each time it starts, or the
+- * disk would lose what it holds with the power.  Through sd, cache_type
+- * "write through" (MODE SELECT, SET FEATURES for ATA): it then sends the
+- * disk no flushes it does not need.  Nothing else is set: not a cache the
+- * label has on - one turned off by hand here stays off - nor read-ahead,
+- * which the kernel has no setting for (hdparm -A); nor NVMe, which has no
+- * scsi_disk and which AMD lets nobody set.  managemon: sd waits for the
+- * disk.
++ * The write cache of disk @major:@minor as its label has it, off or on
++ * (AMD_DF_*), as the AMD driver sets it each time it starts (rcraid
++ * 9.3.3-00302): off, the disk would lose what it holds with the power.
++ * Through sd, cache_type "write through" or "write back" (MODE SELECT,
++ * SET FEATURES for ATA): sd then sends the flushes the cache needs, and
++ * only those.  A cache as the disk has it (a new label) is left alone, as
++ * the AMD driver leaves it; so are read-ahead, which the kernel has no
++ * setting for (hdparm -A), NVMe, which has no scsi_disk and which AMD
++ * lets nobody set, and a disk sd says has no cache ("none").  managemon:
++ * sd waits for the disk.
+  */
+-static void amd_disk_cache_off(int major, int minor, __u32 features)
++static void amd_disk_cache_set(int major, int minor, __u32 features)
+ {
++	int on = (features & AMD_DF_WRITE_CACHE) != 0;
++	const char *want = on ? "write back" : "write through";
++	/* now the other way: "write back" may go on ", no read (daft)" */
++	const char *other = on ? "write through" : "write back";
+ 	char path[PATH_MAX], buf[32], *kname;
+ 	struct dirent *de;
+ 	DIR *dir;
+ 	int fd;
+ 
+-	if (features & (AMD_DF_WRITE_CACHE | AMD_DF_WRITE_DEFAULT))
++	if (features & AMD_DF_WRITE_DEFAULT)
+ 		return;
+ 	snprintf(path, sizeof(path), "/sys/dev/block/%d:%d/device/scsi_disk",
+ 		 major, minor);
+@@ -10176,18 +10181,18 @@ static void amd_disk_cache_off(int major, int minor, __u32 features)
+ 		snprintf(path + strlen(path), sizeof(path) - strlen(path),
+ 			 "/%s/cache_type", de->d_name);
+ 	closedir(dir);
+-	/* "write back", or "write back, no read (daft)" */
+ 	if (!de || load_sys(path, buf, sizeof(buf)) != 0 ||
+-	    strncmp(buf, "write back", 10) != 0)
++	    strncmp(buf, other, strlen(other)) != 0)
+ 		return;
+ 	kname = devid2kname(makedev(major, minor));
+ 	fd = open(path, O_WRONLY);
+-	if (fd >= 0 && write_attr("write through", fd) == MDADM_STATUS_SUCCESS)
+-		amd_kmsg("write cache of %s off, as AMD RAID has it for the disk",
+-			 kname ? kname : "a disk");
++	if (fd >= 0 && write_attr(want, fd) == MDADM_STATUS_SUCCESS)
++		amd_kmsg("write cache of %s %s, as AMD RAID has it for the disk",
++			 kname ? kname : "a disk", on ? "on" : "off");
+ 	else
+-		amd_kmsg("cannot turn off the write cache of %s, which AMD RAID has off",
+-			 kname ? kname : "a disk");
++		amd_kmsg("cannot turn %s the write cache of %s, which AMD RAID has %s",
++			 on ? "on" : "off", kname ? kname : "a disk",
++			 on ? "on" : "off");
+ 	close_fd(&fd);
+ }
+ 
+@@ -10197,8 +10202,8 @@ struct amd_cache_disk {
+ };
+ 
+ /*
+- * The disks of the container (open, with their label) whose label has the
+- * write cache off, into @out (at most @max): for amd_disk_cache_off() with
++ * The disks of the container (open, with their label) whose label sets
++ * the write cache, into @out (at most @max): for amd_disk_cache_set() with
+  * the lock released.
+  */
+ static int amd_cache_disks(struct amd_super *super, struct amd_cache_disk *out,
+@@ -10208,8 +10213,7 @@ static int amd_cache_disks(struct amd_super *super, struct amd_cache_disk *out,
+ 	int n = 0;
+ 
+ 	for (d = super->disks; d && n < max; d = d->next) {
+-		if (d->fd < 0 || (d->features & (AMD_DF_WRITE_CACHE |
+-						 AMD_DF_WRITE_DEFAULT)))
++		if (d->fd < 0 || (d->features & AMD_DF_WRITE_DEFAULT))
+ 			continue;
+ 		out[n].major = d->major;
+ 		out[n].minor = d->minor;
+@@ -10262,7 +10266,7 @@ static int amd_attach_disk(struct supertype *st, int fd, char *devname)
+ 		u->mbr = amd_read_mbr_state(fd, md);
+ 		/* a disk the monitor refuses too: its label is AMD's setting */
+ 		if (amd_label_valid(md))
+-			amd_disk_cache_off(u->major, u->minor, u->features);
++			amd_disk_cache_set(u->major, u->minor, u->features);
+ 	}
+ 	if (c && amd_read(fd, AMD_COMMIT_LBA, c, AMD_SECTOR) == 0 &&
+ 	    amd_check_commit(c)) {
+@@ -18559,7 +18563,7 @@ static int amd_mm_open_new(struct supertype *c, struct active_array *a,
+ 		amd_limit_trim(super, a, NULL);
+ 	/* the disks here before mdmon: those after it come by amd_attach_disk */
+ 	for (i = 0; i < ncache; i++)
+-		amd_disk_cache_off(cache[i].major, cache[i].minor,
++		amd_disk_cache_set(cache[i].major, cache[i].minor,
+ 				   cache[i].features);
+ 	/* managemon queues the update (manage_new), as imsm_open_new's */
+ 	if (!found || !c->update_tail) {
+-- 
+2.47.3
+

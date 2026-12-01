@@ -1,0 +1,295 @@
+From e06253eddb80cc56f6e6d13b4753dd740bf6b30d Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 05:23:19 +0500
+Subject: [PATCH 075/145] super-amd: RAID10 to RAID0 (--grow --level=0)
+
+md takes a RAID10 near 2 over as the RAID0 of one member of each mirror
+(raid0.c raid0_takeover_raid10, Grow.c remove_disks_for_takeover), the
+data where they are.  AMD's RAID10N N x 2 stripes its mirrors as the
+RAID0 N x 1 of those members - the way a RAID0 becomes a RAID10
+(amd_reshape_mirrors) -, so one configuration with that RAID0 is all
+there is to write, as IMSM records it (CH_TAKEOVER): no transform.
+
+reshape_super_amd() takes --level=0 of a RAID10 at rest as the AMD
+driver checks a migration (amd_grow_ready), and queues a TAKEOVER for
+mdmon; Grow.c takes the mirrors out after that and pings mdmon before
+the update goes.  The monitor keeps the member md still runs of each
+mirror - the failures of the others may not be recorded yet - and makes
+the LD in place, as the menu writes a RAID0: NORMAL, no transform, no
+bitmap, member flags 0, no dedicated spares (the menu gives them to
+RAID1, 5, 10 and 50 only).  The disks of the members dropped were not
+failing: they take configurations on, as free disks.  A RAID1 is refused
+(an AMD RAID0 has two disks at least) - now before Grow.c takes its
+mirror out: 1.6.1 left a RAID1 or a RAID10 alone in its container
+degraded after the refusal.
+
+Tested in a VM: a RAID10 of 4 between two RAID1 on the same disks
+- md raid0 of 2, LD 2 x 1 NORMAL, the pattern in place, one
+configuration on all disks, assembled again without resync; a RAID1
+refused and whole.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  |   7 ++-
+ super-amd.c | 178 +++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 183 insertions(+), 2 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index 20431966..519ad728 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -387,7 +387,12 @@ of a RAID1, RAID10 or RAID5 volume makes it larger in place, into the free
+ space right behind its members on each disk, and
+ .B "\-\-grow \-\-level=10"
+ of a RAID0 of n disks makes it a RAID10 of 2n, each member mirrored onto a
+-spare of the container, as the AMD migrations do.
++spare of the container, as the AMD migrations do, and
++.B "\-\-grow \-\-level=0"
++of a RAID10 of 2n makes it back a RAID0 of n: one member of each mirror
++stays, with the data where they are, and the disks of the others are free
++in the container (a RAID1 is no RAID10 here: an AMD RAID0 has two disks at
++least).
+ .B "\-\-grow \-\-raid\-devices=N"
+ of a RAID0 or RAID5 volume, or
+ .B "\-\-grow \-\-level=5 \-\-layout=right\-asymmetric \-\-raid\-devices=N"
+diff --git a/super-amd.c b/super-amd.c
+index 8e3d6138..2e67eaae 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -537,6 +537,7 @@ struct amd_disk {
+ #define AMD_UPDATE_GROW		9	/* --grow a RAIDABLE: @major = volume, @id = LD */
+ #define AMD_UPDATE_MIGRATE	10	/* --grow --size, --level=10: struct amd_update_migrate */
+ #define AMD_UPDATE_FORGET	11	/* --zero-superblock of a disk out of the container: @id */
++#define AMD_UPDATE_TAKEOVER	12	/* RAID10 -> RAID0: @major = volume, @id = LD */
+ struct amd_update_role {
+ 	int type;
+ 	int vol;		/* the volume, or -1: the global role */
+@@ -11925,6 +11926,52 @@ static int amd_reshape_mirrors(struct supertype *st, int vol,
+ 	return 0;
+ }
+ 
++/*
++ * mdadm --grow <RAID10 N x 2> --level=0: the RAID0 of N md takes it over as
++ * (raid0.c raid0_takeover_raid10: near 2, one member of each mirror kept;
++ * Grow.c remove_disks_for_takeover takes the others out once we have said
++ * yes).  The data stay where they are: RAID10N N x 2 stripes its mirrors as
++ * the RAID0 N x 1 of one member of each - the way amd_reshape_mirrors goes
++ * the other way -, so one configuration with that RAID0 is all there is to
++ * write, as IMSM records it (CH_TAKEOVER): no AMD transform, nothing to go
++ * on with.  The AMD driver migrates "almost any" level into any ("AMD RAID
++ * User Guide" 2.6), to the same LD.  As it checks a migration
++ * (amd_grow_ready): the whole volume, no transform.  mdmon records it once
++ * md has let the mirrors go (amd_takeover_update).
++ */
++static int amd_reshape_raid0(struct supertype *st, int vol,
++			     struct shape *shape, struct context *c)
++{
++	struct amd_super *super = st->sb;
++	struct amd_vol *v = &super->vol[vol];
++	struct amd_update_disk *u;
++	int n = v->nel / 2;
++
++	if (v->level != 10 || __le32_to_cpu(v->ld->device_type) != AMD_LDT_RAID10N ||
++	    __le32_to_cpu(v->ld->second_count) != 2 || n < 2) {
++		pr_err("%s: AMD metadata makes a RAID0 of a RAID10 only (an AMD RAID0 has two disks at least)\n",
++		       shape->dev);
++		return 1;
++	}
++	if ((shape->layout != UnSet && shape->layout != 0) ||
++	    (shape->delta_disks != UnSet && shape->delta_disks != -n)) {
++		pr_err("%s: AMD makes a RAID10 of %d disks a RAID0 of %d, the chunk as it is\n",
++		       shape->dev, v->nel, n);
++		return 1;
++	}
++	if (!amd_grow_ready(st, v, shape->dev))
++		return 1;
++	u = xcalloc(1, sizeof(*u));
++	u->type = AMD_UPDATE_TAKEOVER;
++	u->major = vol;
++	u->id = __le64_to_cpu(v->ld->id.id);
++	append_metadata_update(st, u, sizeof(*u));
++	if (c->verbose >= 0)
++		pr_err("%s: md keeps one member of each mirror, mdmon records the RAID0 of %d (RAID10 -> RAID0)\n",
++		       shape->dev, n);
++	return 0;
++}
++
+ /* md has the volume of @st in sync: md reshapes no array it is to resync (raid5_start_reshape) */
+ static int amd_md_clean(struct supertype *st)
+ {
+@@ -12229,6 +12276,8 @@ static int reshape_super_amd(struct supertype *st, struct shape *shape,
+ 		return amd_reshape_disks(st, vol, shape, c);
+ 	if (shape->level == 10)
+ 		return amd_reshape_mirrors(st, vol, shape, c);
++	if (shape->level == 0 && v->level != 0)
++		return amd_reshape_raid0(st, vol, shape, c);
+ 	if (shape->delta_disks != UnSet && shape->delta_disks > 0 &&
+ 	    ((v->level == 5 && (shape->level == UnSet || shape->level == 5)) ||
+ 	     (v->level == 0 && (shape->level == UnSet || shape->level == 0)) ||
+@@ -12242,7 +12291,7 @@ static int reshape_super_amd(struct supertype *st, struct shape *shape,
+ 	if ((shape->level != UnSet && shape->level != 1) ||
+ 	    shape->layout != UnSet || shape->chunk ||
+ 	    (shape->delta_disks != 1 && shape->delta_disks != -1)) {
+-		pr_err("%s: AMD metadata grows a volume's capacity (--size), a RAIDABLE into a RAID1 (--raid-devices=2), a RAID0 into a RAID10 (--level=10), a RAID0, a RAID5 or a RAID1 of two by disks (--raid-devices=N, --level=5), and changes the chunk of a RAID5 or a RAID10 (--chunk)\n",
++		pr_err("%s: AMD metadata grows a volume's capacity (--size), a RAIDABLE into a RAID1 (--raid-devices=2), a RAID0 into a RAID10 (--level=10) and back (--level=0), a RAID0, a RAID5 or a RAID1 of two by disks (--raid-devices=N, --level=5), and changes the chunk of a RAID5 or a RAID10 (--chunk)\n",
+ 		       shape->dev);
+ 		return 1;
+ 	}
+@@ -14423,6 +14472,7 @@ static const unsigned int amd_update_size[] = {
+ 	[AMD_UPDATE_GROW]	= sizeof(struct amd_update_disk),
+ 	[AMD_UPDATE_MIGRATE]	= sizeof(struct amd_update_migrate),
+ 	[AMD_UPDATE_FORGET]	= sizeof(struct amd_update_disk),
++	[AMD_UPDATE_TAKEOVER]	= sizeof(struct amd_update_disk),
+ };
+ 
+ /*
+@@ -14475,6 +14525,7 @@ static int amd_prepare_update(struct supertype *st,
+ 	case AMD_UPDATE_GROW:
+ 	case AMD_UPDATE_MIGRATE:
+ 	case AMD_UPDATE_FORGET:
++	case AMD_UPDATE_TAKEOVER:
+ 		break;
+ 	default:
+ 		return 0;
+@@ -14646,6 +14697,128 @@ static void amd_spare_update(struct supertype *st,
+ 	dprintf("array %d rebuilds member %d\n", u->vol, u->slot);
+ }
+ 
++/* disk @id has an element failed in a volume other than @vol */
++static int amd_failed_elsewhere(struct amd_super *super, __u64 id, int vol)
++{
++	int n, i;
++
++	for (n = 0; n < super->nvol; n++)
++		for (i = 0; n != vol && i < super->vol[n].nel; i++)
++			if (__le64_to_cpu(super->vol[n].el[i].id.id) == id &&
++			    amd_slot_failed(&super->vol[n], i))
++				return 1;
++	return 0;
++}
++
++/*
++ * RAID10 N x 2 @vol becomes the RAID0 N x 1 of member [i][@kept bit] of
++ * each mirror, in place - the monitor allocates nothing (amd_mm_room): as
++ * the menu writes a RAID0 (amd_new_ld_state: NORMAL, no transform, no
++ * bitmap), its members where they were, their flags 0 (amd_new_elements),
++ * no dedicated spares - the menu gives them to RAID1, 5, 10 and 50 only
++ * (RAIDCoreDxe FUN_00013200) -, the capacity and the chunk the same.  The
++ * disks of the mirrors are free disks then.
++ */
++static void amd_ld_to_raid0(struct amd_super *super, int vol, __u64 kept)
++{
++	struct amd_ld *ld = super->vol[vol].ld;
++	struct amd_element *el = amd_ld_elements(ld);
++	unsigned int at = (char *)ld - (char *)super->packet;
++	unsigned int old = amd_ld_size(ld), size;
++	int n = __le32_to_cpu(ld->first_count), i;
++
++	/* [i] from [2i] or [2i + 1]: from past where it is written */
++	for (i = 0; i < n; i++) {
++		el[i] = el[2 * i + ((kept >> (2 * i + 1)) & 1)];
++		el[i].flags = 0;
++	}
++	memmove(&el[n], &el[2 * n],
++		sizeof(struct amd_dev_id) * __le32_to_cpu(ld->parent_count));
++	ld->second_count = __cpu_to_le32(1);
++	ld->devices = __cpu_to_le32(n);
++	ld->spare_count = 0;
++	ld->state = __cpu_to_le32(AMD_LD_STATE_NORMAL);
++	ld->transform_type = 0;
++	amd_ld_clear_transform(ld);
++	ld->attribute = 0;
++	ld->generation = __cpu_to_le64(super->generation);
++	size = amd_ld_size(ld);
++	ld->packet_size = __cpu_to_le32(size);
++	amd_cut_ld(super, at + size, old - size);
++	amd_trim_packet(super);
++	amd_reparse(super);
++	super->config_dirty = 1;
++}
++
++/*
++ * TAKEOVER (monitor): md runs RAID10 @u->major with one member of each
++ * mirror now (Grow.c has taken the others out, and pinged us since): the
++ * RAID0 of those.  md says which - the failures of the others may not be
++ * recorded yet -, and a mirror that md runs both members of, or none, is
++ * refused (in the log; md becomes a RAID0 all the same, and assembled
++ * again the volume is the RAID10 with the members md has given up failed).
++ * The disks of the members md gave up are not failing: mdadm asked with
++ * all in service (amd_grow_ready).  They take configurations on, as free
++ * disks, unless failed in another volume (amd_md_failed).  md raid0 is
++ * none mdmon runs: managemon lets the array go (manage_member).
++ */
++static void amd_takeover_update(struct supertype *st,
++				const struct amd_update_disk *u)
++{
++	struct amd_super *super = st->sb;
++	struct active_array *a = amd_vol_array(st, u->major);
++	struct amd_vol *v;
++	__u64 kept = 0;
++	int i, j, n;
++
++	if (u->major < 0 || u->major >= super->nvol ||
++	    __le64_to_cpu(super->vol[u->major].ld->id.id) != u->id || !a) {
++		amd_kmsg("cannot record subarray-%d as a RAID0: the volume changed meanwhile",
++			 u->major);
++		return;
++	}
++	v = &super->vol[u->major];
++	n = v->nel / 2;
++	if (v->level != 10 || v->link || v->nel > 64 ||
++	    __le32_to_cpu(v->ld->second_count) != 2 ||
++	    __le32_to_cpu(v->ld->element_offset) != sizeof(*v->ld)) {
++		amd_kmsg("cannot record subarray-%d as a RAID0: it is no RAID10 at rest",
++			 u->major);
++		return;
++	}
++	for (i = 0; i < n; i++) {
++		int runs = 0;
++
++		for (j = 2 * i; j < 2 * i + 2; j++) {
++			struct amd_disk *d = amd_find_disk(super,
++					__le64_to_cpu(v->el[j].id.id));
++
++			if (d && amd_element_usable(&v->el[j]) &&
++			    amd_md_runs(a, j, d)) {
++				kept |= 1ULL << j;
++				runs++;
++			}
++		}
++		if (runs != 1) {
++			amd_kmsg("cannot record subarray-%d as a RAID0: md runs %d members of mirror %d",
++				 u->major, runs, i);
++			return;
++		}
++	}
++	for (j = 0; j < v->nel; j++) {
++		__u64 id = __le64_to_cpu(v->el[j].id.id);
++		struct amd_disk *d = amd_find_disk(super, id);
++
++		if (!(kept >> j & 1) && d &&
++		    !amd_failed_elsewhere(super, id, u->major)) {
++			d->md_failed = 0;
++			d->spare_failed = 0;
++		}
++	}
++	amd_ld_to_raid0(super, u->major, kept);
++	dprintf("array %d is a RAID0 of %d\n", u->major, n);
++}
++
+ static void amd_process_update(struct supertype *st,
+ 			       struct metadata_update *update)
+ {
+@@ -14693,6 +14866,9 @@ static void amd_process_update(struct supertype *st,
+ 	case AMD_UPDATE_FORGET:
+ 		amd_forget_pd(super, ((const struct amd_update_disk *)buf)->id);
+ 		break;
++	case AMD_UPDATE_TAKEOVER:
++		amd_takeover_update(st, buf);
++		break;
+ 	}
+ }
+ 
+-- 
+2.47.3
+

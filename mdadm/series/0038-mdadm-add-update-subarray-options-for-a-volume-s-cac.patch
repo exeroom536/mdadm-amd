@@ -1,7 +1,7 @@
-From 4ca9bd2fb18fd9bf47accd1c3906841726184d52 Mon Sep 17 00:00:00 2001
+From 80e40d494e02a3f2828f2a6170f1ca25aea74b2f Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:25 +0500
-Subject: [PATCH 38/62] mdadm: add --update-subarray options for a volume's
+Subject: [PATCH 038/145] mdadm: add --update-subarray options for a volume's
  cache policy
 
 AMD RAIDXpert2 keeps a cache policy in each volume's metadata: read
@@ -56,10 +56,10 @@ index 2181b4ac..2db5a8e0 100644
  	{ "super-minor", UOPT_SUPER_MINOR },
  	{ "summaries", UOPT_SUMMARIES },
 diff --git a/mdadm.h b/mdadm.h
-index feae3fc7..c6394ea6 100644
+index 4bd0867d..672418c8 100644
 --- a/mdadm.h
 +++ b/mdadm.h
-@@ -496,6 +496,10 @@ enum update_opt {
+@@ -499,6 +499,10 @@ enum update_opt {
  	UOPT_NO_PPL,
  	UOPT_BITMAP,
  	UOPT_NO_BITMAP,

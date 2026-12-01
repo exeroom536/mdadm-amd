@@ -1,0 +1,138 @@
+From f5e421971e7b6a86babbb8463393f2be0abdac50 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 12:31:00 +0500
+Subject: [PATCH 123/145] super-amd: change the chunk of a RAID0, as of a RAID5
+
+mdadm --grow <RAID0> --chunk=K, with --raid-devices=N or not, K one of
+the menu's 64, 128 and 256 KiB - mdadm refused it ("AMD keeps the chunk
+as it is").  AMD's own software never changes a chunk, but its transform
+engine carries the migration out as it does for a RAID5: the same LD
+with the new CacheTagSize, the data from +0x5000 down to +0x800, or back
+up from the end for data a migration moved already.  rcraid 9.3.3-00302
+took forged ones of RAID0 of 2 and 3 columns to the end, goes on with
+ours stopped by power loss midway, downwards and upwards, and reads the
+ones mdmon finished; its "100 %" and final packets equal mdmon's field
+for field but the element handles.  The BIOS menu shows them Normal with
+the new Cache Tag Size.
+
+md runs it as a RAID0 getting disks: Grow.c takes it over as a raid4
+without its parity, reshapes, and makes it a raid0 again.  Nothing else
+was in the way: amd_disks_shape takes a RAID0 into a RAID0 of another
+chunk as a migration md reshapes, and reshape_super_amd hands --chunk of
+a RAID0 to amd_reshape_disks.  A RAID0 of one disk is laid out the same
+with any chunk: refused (neither mdadm nor the menu makes one).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 46 ++++++++++++++++++++++++++++++----------------
+ 1 file changed, 30 insertions(+), 16 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 0da143f7..eccba8d0 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -1380,8 +1380,9 @@ static int amd_data_up(const struct amd_ld *ld, const struct amd_ld *t)
+  * that, moving data_offset as AMD moves the data (md runs a RAID0 - and a
+  * RAIDABLE, taken over as the RAID0 of one - as a RAID4 without its
+  * parity, as for its own RAID0s).  And another chunk
+- * (CacheTagSize), as mdadm records it (AMD_TFLAGS_DISKS): a RAID5, with
+- * more disks or not, or a RAID10 of the same shape, its data from +0x5000 -
++ * (CacheTagSize), as mdadm records it (AMD_TFLAGS_DISKS): a RAID0 or a
++ * RAID5, with more disks or not, or a RAID10 of the same shape, its data
++ * from +0x5000 -
+  * or, those of an earlier migration at +0x800, on the same disks back up
+  * to +0x5000 (AMD_TFLAGS_CHUNK_UP, amd_data_up).
+  */
+@@ -1407,6 +1408,10 @@ static int amd_disks_shape(const struct amd_ld *ld, const struct amd_ld *t)
+ 			    t->first_count != ld->first_count ||
+ 			    t->second_count != ld->second_count)
+ 				return 0;
++		} else if (amd_ld_raid0(ld)) {
++			/* one member alone is laid out the same with any chunk */
++			if (!amd_ld_raid0(t) || nt < n || nt < 2)
++				return 0;
+ 		} else if (type != AMD_LDT_RAID50 || n < 3 || nt < n ||
+ 			   __le32_to_cpu(t->device_type) != AMD_LDT_RAID50 ||
+ 			   __le32_to_cpu(t->first_count) != 1 ||
+@@ -13315,16 +13320,19 @@ static int amd_md_raid0(struct supertype *st, int *chunk)
+  * offsets for Grow.c, set_metadata_data_offset), held behind the transform
+  * log, which goes before each region as the AMD driver writes it
+  * (manage_reshape_amd): either goes on with it from the mark.  mdadm
+- * --grow <RAID5 or RAID10> --chunk=K, with --raid-devices=N or not for the
+- * RAID5: another chunk, which AMD itself never makes, recorded as its
+- * driver carries it out (AMD_TFLAGS_DISKS) - the same LD, the new
+- * CacheTagSize, the data moving down as with more disks; a chunk the menu
+- * has (64, 128, 256 KiB) that divides the members (raid5.c raid5_size,
+- * raid10.c raid10_check_reshape).
++ * --grow <RAID0, RAID5 or RAID10> --chunk=K, with --raid-devices=N or not
++ * for a RAID0 or a RAID5: another chunk, which AMD itself never makes,
++ * recorded as its driver carries it out (AMD_TFLAGS_DISKS) - the same LD,
++ * the new CacheTagSize, the data moving down as with more disks (rcraid
++ * 9.3.3-00302 finishes that of a RAID0 too, q9c-stripe-change, and goes on
++ * with one md left midway, q26chunk); a chunk the menu has (64, 128, 256
++ * KiB) that divides the members (raid5.c raid5_size, raid10.c
++ * raid10_check_reshape).  md restripes a RAID0 as its RAID4 without the
++ * parity, as for more disks.
+  * As the AMD driver checks (rcblob RC_TransformCheck,
+  * RC_CreateTransformRaidArray): the whole volume, no other transform, the
+- * chunk of a RAID0 or a RAID1 the same - and, as rcadm, RAID5's layout;
+- * 8 disks at most, as -C (--force: more).  Data an earlier migration
++ * chunk of a RAID1 the same - and, as rcadm, RAID5's layout; 8 disks at
++ * most, as -C (--force: more).  Data an earlier migration
+  * moved already stay where they are, as the AMD driver moves them on
+  * (q8m-e1cmid, AMD_TFLAGS_DISKS_IN_PLACE): md without a new data_offset,
+  * the first stripes through AMD's log of the data (manage_reshape_amd).
+@@ -13402,13 +13410,19 @@ static int amd_reshape_disks(struct supertype *st, int vol,
+ 		return 1;
+ 	}
+ 	/* md's RAID1 has no chunk: Grow.c makes it a RAID5 of 64 KiB unless told */
+-	if ((raid0 || v->level == 1) &&
++	if ((v->single || v->level == 1) &&
+ 	    (new_chunk != chunk ||
+-	     (!shape->chunk && !raid0 && chunk != 64 * 1024))) {
++	     (!shape->chunk && !v->single && chunk != 64 * 1024))) {
+ 		pr_err("%s: AMD keeps the chunk as it is, %d KiB (--chunk=%dK)\n",
+ 		       shape->dev, chunk / 1024, chunk / 1024);
+ 		return 1;
+ 	}
++	/* one member is laid out the same with any chunk: nothing to move */
++	if (v->level == 0 && n == 1 && new_chunk != chunk) {
++		pr_err("%s: a RAID0 of one disk has its data in the same place with any chunk: it keeps %d KiB\n",
++		       shape->dev, chunk / 1024);
++		return 1;
++	}
+ 	if (new_chunk != 64 * 1024 && new_chunk != 128 * 1024 &&
+ 	    new_chunk != 256 * 1024) {
+ 		pr_err("%s: AMD RAID chunk size is 64, 128 or 256 KiB\n",
+@@ -13625,8 +13639,8 @@ static int amd_reshape_raidable(struct supertype *st, int vol,
+  * a RAID0 a RAID10 (--level=10) - and more disks for a RAID5 or a RAID1 of
+  * two and a RAIDABLE made a RAID0 (amd_reshape_raidable), which md
+  * reshapes as AMD moves the data (amd_reshape_disks), and another chunk
+- * for a RAID5 or a RAID10, moved as AMD would move it.  For
+- * any other change AMD has none, or md would restripe its own way: no AMD
++ * for a RAID0, a RAID5 or a RAID10, moved as AMD would move it.  For any
++ * other change AMD has none, or md would restripe its own way: no AMD
+  * software could read the volume meanwhile.
+  * The RAIDABLE: md raid1 needs no restriping, Grow.c only gives the array a
+  * second slot.  mdmon then takes a spare for that slot as for a rebuild
+@@ -13658,7 +13672,7 @@ static int reshape_super_amd(struct supertype *st, struct shape *shape,
+ 	if (shape->size)
+ 		return amd_reshape_size(st, vol, shape, c);
+ 	if (shape->chunk && shape->chunk != v->chunk_sectors * 512 &&
+-	    (v->level == 5 || v->level == 10) &&
++	    (v->level == 0 || v->level == 5 || v->level == 10) &&
+ 	    (shape->level == UnSet || shape->level == v->level) &&
+ 	    (shape->delta_disks == UnSet || shape->delta_disks >= 0))
+ 		return amd_reshape_disks(st, vol, shape, c);
+@@ -13681,7 +13695,7 @@ static int reshape_super_amd(struct supertype *st, struct shape *shape,
+ 	if ((shape->level != UnSet && shape->level != 1) ||
+ 	    shape->layout != UnSet || shape->chunk ||
+ 	    (shape->delta_disks != 1 && shape->delta_disks != -1)) {
+-		pr_err("%s: AMD metadata grows a volume's capacity (--size), a RAIDABLE into a RAID1 (--raid-devices=2), a RAID0 into a RAID10 (--level=10) and back (--level=0), a RAID0, a RAID5 or a RAID1 of two by disks (--raid-devices=N, --level=5), and changes the chunk of a RAID5 or a RAID10 (--chunk)\n",
++		pr_err("%s: AMD metadata grows a volume's capacity (--size), a RAIDABLE into a RAID1 (--raid-devices=2) or a RAID0 (--level=0), a RAID0 into a RAID10 (--level=10) and back (--level=0), a RAID0, a RAID5 or a RAID1 of two by disks (--raid-devices=N, --level=5), and changes the chunk of a RAID0, a RAID5 or a RAID10 (--chunk)\n",
+ 		       shape->dev);
+ 		return 1;
+ 	}
+-- 
+2.47.3
+

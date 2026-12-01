@@ -1,7 +1,7 @@
-From 60e394eea1a307bca8b81d9327848fd4145048ce Mon Sep 17 00:00:00 2001
+From 8e4775ae8d218fe337452a119a383cbdc200846a Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:54:12 +0500
-Subject: [PATCH 51/62] super-amd: add disks to a RAID5, and make a RAID1 of
+Subject: [PATCH 051/145] super-amd: add disks to a RAID5, and make a RAID1 of
  two a RAID5
 
 mdadm --grow <RAID5> --raid-devices=N and <RAID1 of two> --level=5

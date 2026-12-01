@@ -1,7 +1,7 @@
-From 64957895ce170bcd95bf0744c97d198fa853e878 Mon Sep 17 00:00:00 2001
+From 421539c81b364461eaaa72046ef043c205518abe Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:12 +0500
-Subject: [PATCH 32/62] Grow: let external metadata manage a RAID10 reshape
+Subject: [PATCH 032/145] Grow: let external metadata manage a RAID10 reshape
  that moves the data
 
 reshape_array() hands a RAID10 reshape to raid10_reshape(), which moves

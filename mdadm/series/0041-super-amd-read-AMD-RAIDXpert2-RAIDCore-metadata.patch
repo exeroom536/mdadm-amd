@@ -1,7 +1,7 @@
-From 073edff5368467a44eba6a69061766f1d6217a8c Mon Sep 17 00:00:00 2001
+From f5326bac5a8195d997d6082c41a6cc738952a5cb Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:35 +0500
-Subject: [PATCH 41/62] super-amd: read AMD RAIDXpert2 (RAIDCore) metadata
+Subject: [PATCH 041/145] super-amd: read AMD RAIDXpert2 (RAIDCore) metadata
 
 AMD RAIDXpert2 is the RAID of AMD chipsets (X399, X570, X670, X870...):
 the BIOS (RAIDCoreDxe) and the AMD Windows driver keep the arrays in
@@ -80,10 +80,10 @@ Written by Claude Opus 5.5 and Claude Fable 5.2, AI models by Anthropic.
  create mode 100644 super-amd.c
 
 diff --git a/Makefile b/Makefile
-index 88691a89..2b508e63 100644
+index df5729eb..9d9a59c4 100644
 --- a/Makefile
 +++ b/Makefile
-@@ -181,7 +181,7 @@ OBJS = mdadm.o config.o policy.o mdstat.o  ReadMe.o uuid.o util.o maps.o lib.o u
+@@ -175,7 +175,7 @@ OBJS = mdadm.o config.o policy.o mdstat.o  ReadMe.o uuid.o util.o maps.o lib.o u
         Manage.o Assemble.o Build.o \
         Create.o Detail.o Examine.o Grow.o mdmonitor.o dlink.o Kill.o Query.o \
         Incremental.o Dump.o \
@@ -92,7 +92,7 @@ index 88691a89..2b508e63 100644
         super-mbr.o super-gpt.o \
         restripe.o sysfs.o sha1.o mapfile.o crc32.o msg.o xmalloc.o \
         platform-intel.o probe_roms.o crc32c.o drive_encryption.o
-@@ -196,7 +196,7 @@ MON_OBJS = mdmon.o monitor.o managemon.o uuid.o util.o maps.o mdstat.o sysfs.o c
+@@ -190,7 +190,7 @@ MON_OBJS = mdmon.o monitor.o managemon.o uuid.o util.o maps.o mdstat.o sysfs.o c
  	policy.o lib.o udev.o \
  	Kill.o dlink.o ReadMe.o super-intel.o \
  	super-mbr.o super-gpt.o \
@@ -102,10 +102,10 @@ index 88691a89..2b508e63 100644
  
  MON_SRCS = $(patsubst %.o,%.c,$(MON_OBJS))
 diff --git a/mdadm.h b/mdadm.h
-index c6394ea6..2938a8aa 100644
+index 672418c8..a0bffc9e 100644
 --- a/mdadm.h
 +++ b/mdadm.h
-@@ -1290,7 +1290,7 @@ extern struct superswitch {
+@@ -1293,7 +1293,7 @@ extern struct superswitch {
  } *superlist[];
  
  extern struct superswitch super0, super1;
@@ -3167,10 +3167,10 @@ index 00000000..5ec9a34e
 +	.open_new	= amd_open_new,
 +};
 diff --git a/util.c b/util.c
-index d44f5ddf..16e6704f 100644
+index 13f60a5b..cccf91ab 100644
 --- a/util.c
 +++ b/util.c
-@@ -1273,7 +1273,7 @@ void wait_for(char *dev, int fd)
+@@ -1285,7 +1285,7 @@ void wait_for(char *dev, int fd)
  struct superswitch *superlist[] =
  {
  	&super0, &super1,

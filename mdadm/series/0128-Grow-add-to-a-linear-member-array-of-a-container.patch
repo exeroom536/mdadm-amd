@@ -1,0 +1,264 @@
+From d5243b9911c2465b2866c23b23015bf52490c605 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 12:15:15 +0500
+Subject: [PATCH 128/145] Grow: --add to a linear member array of a container
+
+mdadm --grow --add refused a linear array of a container ("Cannot grow
+linear sub-arrays yet").  md cannot take the new device into the running
+array: linear_add() accepts only a device given slot raid_disks, and with
+external metadata neither ADD_NEW_DISK nor the slot attribute gives one
+that slot without an md superblock to validate (slot_store: ENOSPC).
+
+So the metadata handler records the new member first, through
+update_super(UOPT_SPEC_LINEAR_GROW_NEW) with the array as container_content
+describes it, and mdadm reads the metadata back to check that it did.
+Then the array is stopped and assembled again from the metadata, as
+Incremental assembles a member array the map knows, under the same number
+and name.  If it is in use, it keeps running as it was, and md takes the
+new member at its next assembly; a crash between the record and the
+restart leaves the same.  Either way the metadata and md never disagree
+on the members md runs, only on the size until then.
+
+Grow_Add_device() takes the context for that assembly and for --force,
+which the handler may need to go past its limits (supertype->force).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Grow.c  | 167 +++++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ mdadm.c |   3 +-
+ mdadm.h |  11 ++--
+ 3 files changed, 172 insertions(+), 9 deletions(-)
+
+diff --git a/Grow.c b/Grow.c
+index 1622e4aa..a1b7f777 100644
+--- a/Grow.c
++++ b/Grow.c
+@@ -93,7 +93,166 @@ int restore_backup(struct supertype *st,
+ 	return 0;
+ }
+ 
+-int Grow_Add_device(char *devname, int fd, char *newdev)
++/*
++ * The disks of linear subarray @subarray as the metadata of @st on the
++ * disks of its container (@cfd) has it now: from them md assembles it.
++ */
++static struct mdinfo *subarray_content(struct supertype *st, int cfd,
++				       char *subarray)
++{
++	st->ss->free_super(st);
++	if (st->ss->load_container(st, cfd, NULL) != 0)
++		return NULL;
++	return st->ss->container_content(st, subarray);
++}
++
++/*
++ * The md array @devnm, stopped by its last descriptor, opened anew: md
++ * frees a stopped array as that closes (Linux 6.17: deletes it as it
++ * stops) and makes a new one on the next open of its number - refused
++ * while the old one is still being freed.
++ */
++static int reopen_stopped(char *devnm)
++{
++	struct mdinfo probe;
++	int count, mdfd;
++
++	for (count = 50; count; count--) {
++		mdfd = open_dev(devnm);
++		if (is_fd_valid(mdfd) && sysfs_init(&probe, mdfd, NULL) == 0)
++			return mdfd;
++		close_fd(&mdfd);
++		sleep_for(0, MSEC_TO_NSEC(100), true);
++	}
++	return -1;
++}
++
++/*
++ * Assemble linear subarray @devname (@fd) again with the members of
++ * @content: stopped first, so it must not be in use.  md takes no new
++ * member into a running linear array of external metadata: linear_add()
++ * takes only a device given slot raid_disks, which neither ADD_NEW_DISK
++ * nor the slot attribute gives one without a superblock of md's own to
++ * read (ENOSPC).  Under its number and name, as Incremental() assembles
++ * one the map has; @fd then refers to it again, for the caller.
++ */
++static int restart_subarray(char *devname, int fd, struct supertype *st,
++			    struct mdinfo *content, struct context *c)
++{
++	struct map_ent *map = NULL, *me;
++	char devnm[MD_NAME_MAX], *name;
++	struct context ac = *c;
++	int count, mdfd, rv = 1;
++	struct mdinfo *sra;
++
++	/* as it runs now: read-only, and under its name */
++	sra = sysfs_read(fd, NULL, GET_ARRAY_STATE);
++	if (sra && sra->array_state == ARRAY_READONLY)
++		ac.readonly = 1;
++	sysfs_free(sra);
++	snprintf(devnm, sizeof(devnm), "%s", fd2devnm(fd));
++	map_read(&map);
++	me = map_by_devnm(&map, devnm);
++	name = me && me->path ? me->path : devname;
++
++	/* udev or blkid may hold it open for a moment, as in Manage_stop() */
++	for (count = 25; ioctl(fd, STOP_ARRAY, NULL) != 0; count--) {
++		if (errno != EBUSY || count == 1) {
++			pr_err("%s is in use: md takes the new member as the array is assembled again\n",
++			       devname);
++			goto out;
++		}
++		sleep_for(0, MSEC_TO_NSEC(200), true);
++	}
++	close(fd);
++	mdfd = reopen_stopped(devnm);
++	if (is_fd_valid(mdfd))
++		rv = assemble_container_content(st, mdfd, content, &ac, name,
++						NULL);
++	if (rv)
++		pr_err("%s is stopped: assemble it again (mdadm -I /dev/%s)\n",
++		       devname, st->container_devnm);
++	if (is_fd_valid(mdfd) && mdfd != fd) {
++		dup2(mdfd, fd);
++		close(mdfd);
++	}
++out:
++	map_free(map);
++	return rv;
++}
++
++/*
++ * Add @newdev to linear array @devname (@fd), subarray @subarray of a
++ * container with metadata @st.  The metadata handler records the new
++ * member first (UOPT_SPEC_LINEAR_GROW_NEW, given the array as
++ * container_content has it), then md takes it as it assembles the array
++ * again.  A crash in between, or the array in use, leaves it for the next
++ * assembly: what md and the metadata hold is never out of step but in the
++ * size md runs.
++ */
++static int Grow_Add_subarray_device(char *devname, int fd,
++				    struct supertype *st, char *subarray,
++				    char *newdev, struct context *c)
++{
++	struct mdinfo *content;
++	struct mdinfo info;
++	int cfd, n, rv = 1;
++	struct stat stb;
++
++	if (stat(newdev, &stb) != 0 || !S_ISBLK(stb.st_mode)) {
++		pr_err("%s is not a block device\n", newdev);
++		return 1;
++	}
++	cfd = open_dev(st->container_devnm);
++	if (!is_fd_valid(cfd)) {
++		pr_err("cannot open /dev/%s\n", st->container_devnm);
++		return 1;
++	}
++	content = subarray_content(st, cfd, subarray);
++	if (!content || content->array.level != LEVEL_LINEAR) {
++		pr_err("%s is not a linear array of a container\n", devname);
++		goto out;
++	}
++	info = *content;
++	info.devs = NULL;
++	info.next = NULL;
++	info.bb.entries = NULL;
++	n = info.array.raid_disks;
++	info.disk.number = n;
++	info.disk.raid_disk = n;
++	info.disk.major = major(stb.st_rdev);
++	info.disk.minor = minor(stb.st_rdev);
++	info.disk.state = (1 << MD_DISK_SYNC) | (1 << MD_DISK_ACTIVE);
++	sysfs_free(content);
++
++	if (mdmon_running(st->container_devnm))
++		st->update_tail = &st->updates;
++	st->force = c->force;
++	if (st->ss->update_super(st, &info, UOPT_SPEC_LINEAR_GROW_NEW, newdev,
++				 c->verbose, 0, NULL) != 0) {
++		pr_err("cannot add %s to %s\n", newdev, devname);
++		content = NULL;
++		goto out;
++	}
++	if (st->update_tail)
++		flush_metadata_updates(st);
++	else
++		st->ss->sync_metadata(st);
++
++	content = subarray_content(st, cfd, subarray);
++	if (!content || content->array.raid_disks != n + 1)
++		pr_err("the %s metadata did not record %s in %s\n",
++		       st->ss->name, newdev, devname);
++	else
++		rv = restart_subarray(devname, fd, st, content, c);
++out:
++	sysfs_free(content);
++	st->ss->free_super(st);
++	close_fd(&cfd);
++	return rv;
++}
++
++int Grow_Add_device(char *devname, int fd, char *newdev, struct context *c)
+ {
+ 	/* Add a device to an active array.
+ 	 * Currently, just extend a linear array.
+@@ -129,10 +288,12 @@ int Grow_Add_device(char *devname, int fd, char *newdev)
+ 	}
+ 
+ 	if (subarray) {
+-		pr_err("Cannot grow linear sub-arrays yet\n");
++		int rv = Grow_Add_subarray_device(devname, fd, st, subarray,
++						  newdev, c);
++
+ 		free(subarray);
+ 		free(st);
+-		return 1;
++		return rv;
+ 	}
+ 
+ 	nfd = open(newdev, O_RDWR|O_EXCL|O_DIRECT);
+diff --git a/mdadm.c b/mdadm.c
+index 6d73864b..89ac24e2 100644
+--- a/mdadm.c
++++ b/mdadm.c
+@@ -1692,7 +1692,8 @@ int main(int argc, char *argv[])
+ 				break;
+ 			}
+ 			for (dv = devlist->next; dv; dv = dv->next) {
+-				rv = Grow_Add_device(ident.devname, mdfd, dv->devname);
++				rv = Grow_Add_device(ident.devname, mdfd,
++						     dv->devname, &c);
+ 				if (rv)
+ 					break;
+ 			}
+diff --git a/mdadm.h b/mdadm.h
+index 21203c34..eb3cc22f 100644
+--- a/mdadm.h
++++ b/mdadm.h
+@@ -1365,10 +1365,10 @@ struct supertype {
+ 				 Used when examining metadata to display content of disk
+ 				 when user has no hw/firmare compatible system.
+ 			      */
+-	int force;	/* --force with --create or --add: a metadata
+-			 * handler may take a disk it would refuse, e.g. one
+-			 * its platform's firmware does not see.  With
+-			 * --assemble of a container member: it may put
++	int force;	/* --force with --create, --add or --grow --add: a
++			 * metadata handler may take a disk it would refuse,
++			 * e.g. one its platform's firmware does not see.
++			 * With --assemble of a container member: it may put
+ 			 * members its metadata has failed back into an
+ 			 * array that cannot run without them.
+ 			 */
+@@ -1510,7 +1510,8 @@ extern int Manage_subdevs(char *devname, int fd,
+ 			  struct mddev_dev *devlist, int verbose, int test,
+ 			  enum update_opt update, int force);
+ extern int autodetect(void);
+-extern int Grow_Add_device(char *devname, int fd, char *newdev);
++extern int Grow_Add_device(char *devname, int fd, char *newdev,
++			   struct context *c);
+ extern int Grow_addbitmap(char *devname, int fd,
+ 			  struct context *c, struct shape *s);
+ extern int Grow_reshape(char *devname, int fd,
+-- 
+2.47.3
+

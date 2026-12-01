@@ -1,7 +1,8 @@
-From b728fe732027d2964724e7161b750cccddf0f82a Mon Sep 17 00:00:00 2001
+From ffc1cb0687350a7bfbb8932119bc539f9deec118 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:54:26 +0500
-Subject: [PATCH 62/62] mdadm.8, mdadm.conf.5: document the amd metadata format
+Subject: [PATCH 062/145] mdadm.8, mdadm.conf.5: document the amd metadata
+ format
 
 Describe --metadata=amd: what it is, the levels it supports (a Volume
 needs md-linear), --create, the --grow of AMD volumes (also under GROW

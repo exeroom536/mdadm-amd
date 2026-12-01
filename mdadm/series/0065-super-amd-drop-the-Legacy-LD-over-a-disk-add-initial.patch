@@ -1,0 +1,80 @@
+From 5eea9769b8d1aba49e2fb19fe93c6350272a2849 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 07:12:05 +0500
+Subject: [PATCH 065/145] super-amd: drop the Legacy LD over a disk --add
+ initializes
+
+The BIOS menu records every blank disk, at its first configuration write,
+with a PD and a Legacy LD over the whole disk (RAIDCoreDxe 9.3.3-00277 in
+emulation) - also a RAID disk whose label was wiped.  mdadm --add of such
+a disk (labelled again with the DeviceID of its record, or a new disk)
+left that Legacy LD in place: the disk became a global spare and was
+rebuilt into a volume while a Legacy array still covered it all, which
+the BIOS and the AMD drivers would offer to the OS.  AMD's Initialize
+deletes the disk's Legacy LD first (rcblob RC_InitializeDevice); so does
+the ADD of mdmon now.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 38 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/super-amd.c b/super-amd.c
+index 6f2d0f46..9e6a58ea 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -8793,6 +8793,43 @@ static void amd_give_back(struct amd_element *el, __u64 id)
+ 		el->flags |= __cpu_to_le32(AMD_ELEMENT_MISSING);
+ }
+ 
++/*
++ * Drop the Legacy LDs over disk @id, which mdadm --add has initialized:
++ * the BIOS menu records each blank disk with a PD and a Legacy LD over the
++ * whole disk at its first write (RAIDCoreDxe 9.3.3-00277, q26free), a
++ * disk whose label was wiped too, and the RAIDCore disk the disk is now
++ * would otherwise lie under a Legacy array - the BIOS and the AMD drivers
++ * would offer that to the OS.  As AMD's Initialize drops it (rcblob
++ * RC_InitializeDevice @00168810, the disk's Legacy LD deleted first).
++ */
++static void amd_drop_legacy_of(struct amd_super *super, __u64 id)
++{
++	struct amd_packet_header *h = super->packet;
++	unsigned int at[16], n = 0, off;
++	struct amd_ld *ld;
++
++	off = __le32_to_cpu(h->ld_offset);
++	while ((ld = amd_next_ld(super, &off)) && n < ARRAY_SIZE(at)) {
++		const struct amd_element *el = (const struct amd_element *)(ld + 1);
++
++		if (__le32_to_cpu(ld->device_type) == AMD_LDT_LEGACY &&
++		    __le32_to_cpu(ld->first_count) == 1 &&
++		    __le32_to_cpu(ld->second_count) == 1 &&
++		    __le64_to_cpu(el->id.id) == id)
++			at[n++] = (char *)ld - (char *)super->packet;
++	}
++	if (!n)
++		return;
++	/* from the end, so that the offsets before stay valid */
++	while (n-- > 0)
++		amd_cut_ld(super, at[n],
++			   amd_ld_size((struct amd_ld *)((char *)super->packet + at[n])));
++	amd_trim_packet(super);
++	amd_reparse(super);
++	amd_kmsg("Legacy record of disk %016llx dropped: it is a RAID disk now",
++		 (unsigned long long)id);
++}
++
+ /*
+  * ADD (monitor): a former member failed on errors becomes offline (0x30)
+  * and is rebuilt in its slot (amd_find_spare); a new disk gets a PD record
+@@ -8857,6 +8894,7 @@ static void amd_add_pd(struct supertype *st, const struct amd_update_disk *u,
+ 	} else {
+ 		return;
+ 	}
++	amd_drop_legacy_of(super, u->id);
+ 	/* the disk's record waits for it (amd_attach_disk), no configuration on it */
+ 	d = amd_find_disk(super, u->id);
+ 	if (!d) {
+-- 
+2.47.3
+

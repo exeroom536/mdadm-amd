@@ -1,7 +1,7 @@
-From 45e7264e4e83a8d6a1f21ac5b073788a3d0cac14 Mon Sep 17 00:00:00 2001
+From 92266f5aeb95f850a2aeb03c5332b597cf9ee869 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:51:48 +0500
-Subject: [PATCH 01/62] Manage: pass force and verbose to Manage_remove() in
+Subject: [PATCH 001/145] Manage: pass force and verbose to Manage_remove() in
  their order
 
 Manage_remove() takes force before verbose, but Manage_subdevs() has
@@ -37,7 +37,7 @@ index 53eb1239..83ce1e1d 100644
  			close_fd(&sysfd);
  
 
-base-commit: 4cd7d33c1d2672c40ee3653006c36fe84cd1a545
+base-commit: 2a52d0baa827e8b8c9249db6991a267bec018dc2
 -- 
 2.47.3
 

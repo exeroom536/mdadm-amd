@@ -1,7 +1,7 @@
-From be8ce940ce9ef2942d897c342c83d32fc7c579de Mon Sep 17 00:00:00 2001
+From deeeebb69650b62e2103f90973d02a65d5354669 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:17 +0500
-Subject: [PATCH 17/62] Assemble: let the mdadm that starts an array set its
+Subject: [PATCH 017/145] Assemble: let the mdadm that starts an array set its
  resync point
 
 With incremental assembly (mdadm -I per disk, run by udev in parallel at

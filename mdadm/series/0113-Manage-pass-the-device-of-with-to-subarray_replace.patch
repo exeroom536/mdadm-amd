@@ -1,0 +1,115 @@
+From 17117a43636b664a37c7d7e70925dc65714ebbb4 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 12:25:17 +0500
+Subject: [PATCH 113/145] Manage: pass the device of --with to
+ subarray_replace()
+
+--replace of a member of a member array is refused with --with: the
+device named would have to be a spare of the member array, and md
+takes none for a member array itself - mdmon gives it the spare.  The
+spares are in the container, so whether one named may replace the
+member, and having mdmon take it, is for the metadata handler.
+
+Pass the device of --with to subarray_replace(), and leave the matched
+--with alone afterwards (Manage_with sets the slot of a spare of the
+array, which it is not).  super-amd refuses it as before; it takes it in
+the next patch.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Manage.c    | 16 +++++++++-------
+ mdadm.h     |  6 ++++--
+ super-amd.c |  7 ++++++-
+ 3 files changed, 19 insertions(+), 10 deletions(-)
+
+diff --git a/Manage.c b/Manage.c
+index 027f758e..616a5e50 100644
+--- a/Manage.c
++++ b/Manage.c
+@@ -1742,19 +1742,19 @@ int Manage_subdevs(char *devname, int fd,
+ 			} else if (subarray) {
+ 				/*
+ 				 * mdmon gives md the spare, as one to rebuild
+-				 * onto: md takes none for a member array itself,
+-				 * nor one named with --with (not in the array).
++				 * onto: md takes none for a member array itself.
++				 * A device named with --with is in the container,
++				 * not in the member array: the metadata handler
++				 * has mdmon take it.
+ 				 */
+ 				struct mddev_dev *w = dv->next;
+ 
+ 				while (w && w->disposition != 'W')
+ 					w = w->next;
+ 				rv = -1;
+-				if (w)
+-					pr_err("%s: mdmon takes the spare for a member array: --with is not supported\n",
+-					       w->devname);
+-				else if (tst->ss->subarray_replace(tst, subarray,
+-								   dv->devname) == 0)
++				if (tst->ss->subarray_replace(tst, subarray,
++							      dv->devname,
++							      w ? w->devname : NULL) == 0)
+ 					rv = Manage_replace(tst, fd, dv, rdev,
+ 							    verbose, devname);
+ 			} else {
+@@ -1775,6 +1775,8 @@ int Manage_subdevs(char *devname, int fd,
+ 			pr_err("No matching --replace device for --with %s\n", dv->devname);
+ 			goto abort;
+ 		case 'w': /* --with device which was matched */
++			if (subarray)
++				break;	/* subarray_replace() took it */
+ 			rv = Manage_with(tst, fd, dv, rdev, verbose, devname);
+ 			if (rv < 0)
+ 				goto abort;
+diff --git a/mdadm.h b/mdadm.h
+index 5f1b8f84..21203c34 100644
+--- a/mdadm.h
++++ b/mdadm.h
+@@ -1208,14 +1208,16 @@ extern struct superswitch {
+ 	 * @st: Supertype from super_by_fd(); the container is loaded here.
+ 	 * @subarray: Subarray name.
+ 	 * @devname: The member, as named to mdadm.
++	 * @with: The device named with --with, or NULL.
+ 	 *
+ 	 * For metadata whose mdmon gives md a spare for a member that wants
+ 	 * replacement (--replace), as it gives one to rebuild onto, and
+ 	 * records the replacement: md takes no spare for a member array
+-	 * itself.  Says why not if it cannot.  Returns 0 if it may.
++	 * itself.  With @with, mdmon is to take that device of the
++	 * container.  Says why not if it cannot.  Returns 0 if it may.
+ 	 */
+ 	int (*subarray_replace)(struct supertype *st, char *subarray,
+-				char *devname);
++				char *devname, char *with);
+ 	/* Check if reshape is supported for this external format.
+ 	 * st is obtained from super_by_fd() where st->subarray[0] is
+ 	 * initialized to indicate if reshape is being performed at the
+diff --git a/super-amd.c b/super-amd.c
+index 4ce73e71..027486cb 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -17284,7 +17284,7 @@ out:
+  * room (amd_free_spare).
+  */
+ static int subarray_replace_amd(struct supertype *st, char *subarray,
+-				char *devname)
++				char *devname, char *with)
+ {
+ 	char *container = st->container_devnm[0] ? st->container_devnm : st->devnm;
+ 	struct amd_super *super;
+@@ -17296,6 +17296,11 @@ static int subarray_replace_amd(struct supertype *st, char *subarray,
+ 	char *ep, *name = devname;
+ 	int cfd, rv = 1;
+ 
++	if (with) {
++		pr_err("%s: mdmon takes the spare for an AMD volume: --with is not supported\n",
++		       with);
++		return 1;
++	}
+ 	devname = amd_dev_file(devname);
+ 	if (!devname || stat(devname, &stb) != 0 || !S_ISBLK(stb.st_mode)) {
+ 		pr_err("%s is not a block device\n", name);
+-- 
+2.47.3
+

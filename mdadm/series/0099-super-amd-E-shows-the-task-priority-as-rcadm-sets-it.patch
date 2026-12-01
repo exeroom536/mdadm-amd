@@ -1,0 +1,79 @@
+From 297aa3a2f913240263c3cd7dbef05d796d7ca568 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 08:00:04 +0500
+Subject: [PATCH 099/145] super-amd: -E shows the task priority as rcadm sets
+ it, 1 to 10
+
+--examine of a RAID1 or RAID10 says which mirror of each pair the AMD
+drivers read from (PreferReadElement): now as amd_prefer_read takes it,
+"any mirror" also for a value beyond SecondCount, which the AMD driver
+does not take.  And the priority of the tasks of every volume
+(TaskPriority) as rcadm sets it, 1 to 10: rcadm -C -p and -M -p write
+0x63 for 1, 100 - 10 k for k, 1 for 10 (rcraid 9.3.3-00302) - the delay
+RC_GenDelay puts between the steps of a task; the BIOS menu writes 0x14,
+priority 9.  Shown only: md paces its resync and recovery by its own
+speed limits.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 30 ++++++++++++++++++++++++++----
+ 1 file changed, 26 insertions(+), 4 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 477298af..a7855f6a 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -6571,6 +6571,22 @@ static void amd_print_driver(const struct amd_ld *ld, int w)
+ 	       "on, in the background" : "off");
+ }
+ 
++/*
++ * TaskPriority (+0xA8) as the priority 1 to 10 of rcadm -C -p and -M -p:
++ * 1 is 0x63, k 100 - 10 k, 10 is 1 (rcraid 9.3.3-00302, q26pref) - the
++ * delay RC_GenDelay @0017ee00 puts between the steps of a task; the BIOS
++ * menu writes 0x14, priority 9.  0 if it is none of them.
++ */
++static int amd_task_priority(__u32 delay)
++{
++	int k;
++
++	for (k = 1; k <= 10; k++)
++		if (delay == (k == 1 ? 0x63u : k == 10 ? 1u : 100u - 10 * k))
++			return k;
++	return 0;
++}
++
+ static void amd_print_volume(struct amd_super *super, int vol)
+ {
+ 	struct amd_vol *v = &super->vol[vol];
+@@ -6683,17 +6699,23 @@ static void amd_print_volume(struct amd_super *super, int vol)
+ 	printf("            AMD Task : ");
+ 	amd_print_task(ld);
+ 	amd_print_attribute(__le32_to_cpu(ld->attribute));
+-	/* rcblob RC_MapMirrorRead @001547b0: 0 picks a mirror by the heads, N reads mirror N - 1 */
++	/* the mirror the AMD drivers read from (amd_prefer_read) */
+ 	if (v->level == 1 || v->level == 10) {
+-		__u32 prefer = __le32_to_cpu(ld->prefer_read_element);
++		__u32 prefer = amd_prefer_read(ld, v->level);
+ 
+ 		if (prefer)
+ 			printf("     AMD Prefer Read : mirror %u\n", prefer - 1);
+ 		else
+ 			printf("     AMD Prefer Read : any mirror\n");
+ 	}
+-	/* how fast the AMD driver runs its tasks (RC_GenDelay): the BIOS menu writes 0x14 */
+-	printf("   AMD Task Priority : 0x%x\n", __le32_to_cpu(ld->task_priority));
++	/* how fast the AMD driver runs its tasks (RC_GenDelay, amd_task_priority) */
++	if (amd_task_priority(__le32_to_cpu(ld->task_priority)))
++		printf("   AMD Task Priority : %d of 10 (0x%x)\n",
++		       amd_task_priority(__le32_to_cpu(ld->task_priority)),
++		       __le32_to_cpu(ld->task_priority));
++	else
++		printf("   AMD Task Priority : 0x%x\n",
++		       __le32_to_cpu(ld->task_priority));
+ }
+ 
+ static void examine_super_amd(struct supertype *st, char *homehost)
+-- 
+2.47.3
+

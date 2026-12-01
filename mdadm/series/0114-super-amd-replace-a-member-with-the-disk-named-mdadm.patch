@@ -1,0 +1,340 @@
+From 4cebbf4bbdadd00cd5fe0ec926d01b0fd688567f Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 13:03:05 +0500
+Subject: [PATCH 114/145] super-amd: replace a member with the disk named
+ (mdadm --replace --with)
+
+mdadm <volume> --replace <member> --with <disk>: mdmon gives md that
+disk of the container instead of the spare a rebuild would take (a
+dedicated hot spare of the volume, else the first global one with room).
+As the AMD driver's Transform onto another set of disks takes any disk
+of the set ("including disks that might be already in the array", AMD
+RAID User Guide 4.4.3), the disk may be a global hot spare, a dedicated
+one of the volume or another initialized AMD RAID disk with room for the
+member's element; not a member, nor a dedicated spare of another volume.
+
+mdadm checks the disk and, before it marks the member for replacement,
+tells mdmon with an update (WITH: volume, member, disk), which the
+monitor has processed once flush_metadata_updates() returns
+(handle_message waits for the queue).  managemon takes the disk when md
+asks for the replacement; if it has no room by then, it says so and
+takes a spare as before - md too replaces a member of a native array
+with another spare if the one named is not there.  The request ends
+with the next rebuild or replacement recorded on the volume; it is not
+kept on disk (mdmon restarted: the spare a rebuild would take).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  |  12 +++-
+ super-amd.c | 154 ++++++++++++++++++++++++++++++++++++++++++++++++----
+ 2 files changed, 153 insertions(+), 13 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index d10b7aa5..c172a03d 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -1675,8 +1675,13 @@ firmware shows the volume Critical meanwhile), the member out of service
+ there, while md keeps it in sync until the spare is.  Afterwards the disk replaced is an initialized AMD
+ RAID disk that is no member.  A replacement stopped midway goes on from
+ where it got to as a rebuild, without the disk being replaced.
+-.B \-\-with
+-is not supported there.
++With
++.BR \-\-with ,
++mdmon takes the disk named instead: a disk of the container that is no
++member of the volume and has room for the member \(em a global hot spare,
++a dedicated one of the volume, or another initialized AMD RAID disk, as
++the AMD Transform onto other disks takes any of them; not a dedicated hot
++spare of another volume.
+ 
+ .TP
+ .B \-\-with
+@@ -1686,7 +1691,8 @@ devices.  The devices listed after
+ .B \-\-with
+ will preferentially be used to replace the devices listed after
+ .BR \-\-replace .
+-These devices must already be spare devices in the array.
++These devices must already be spare devices in the array
++(for a member array of a container: disks of the container).
+ 
+ .TP
+ .BR \-\-write\-mostly
+diff --git a/super-amd.c b/super-amd.c
+index 027486cb..a34812c0 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -554,6 +554,7 @@ struct amd_disk {
+ #define AMD_UPDATE_FORGET	11	/* --zero-superblock of a disk out of the container: @id */
+ #define AMD_UPDATE_TAKEOVER	12	/* RAID10 -> RAID0: @major = volume, @id = LD */
+ #define AMD_UPDATE_RECOVER	13	/* -A --force: struct amd_update_recover */
++#define AMD_UPDATE_WITH		14	/* mdadm --replace --with: struct amd_update_with */
+ struct amd_update_role {
+ 	int type;
+ 	int vol;		/* the volume, or -1: the global role */
+@@ -563,6 +564,14 @@ struct amd_update_role {
+ 	int pad;
+ };
+ 
++struct amd_update_with {
++	int type;
++	int vol;
++	__u64 vol_id;		/* LD ID of @vol */
++	__u64 member;		/* the disk to replace */
++	__u64 spare;		/* ... and the disk to replace it with */
++};
++
+ struct amd_update_disk {
+ 	int type;
+ 	int major, minor;
+@@ -614,6 +623,9 @@ struct amd_vol_mon {
+ 	int rebuilding;		/* md recovers onto a spare, element rebuild_el */
+ 	/* ... as the replacement of the slot's member, in service until done */
+ 	int replacing;
++	/* mdadm --replace --with: the disk to take for member with_member */
++	__u64 with_spare;
++	__u64 with_member;
+ 	int rebuild_slot;
+ 	int rebuild_done;	/* md finished it: record that at sync_metadata */
+ 	struct amd_element rebuild_el;
+@@ -812,6 +824,8 @@ static int amd_extent_overlap(struct amd_super *super, __u64 id,
+ static unsigned long long amd_free_extent(struct amd_super *super,
+ 					  struct amd_disk *d,
+ 					  unsigned long long size);
++static struct amd_disk *amd_devt_disk(struct amd_super *super, int major,
++				      int minor);
+ 
+ /*
+  * Checksum used by every RAIDCore structure: xor of 64-bit words, each
+@@ -15806,6 +15820,7 @@ static const unsigned int amd_update_size[] = {
+ 	[AMD_UPDATE_FORGET]	= sizeof(struct amd_update_disk),
+ 	[AMD_UPDATE_TAKEOVER]	= sizeof(struct amd_update_disk),
+ 	[AMD_UPDATE_RECOVER]	= sizeof(struct amd_update_recover),
++	[AMD_UPDATE_WITH]	= sizeof(struct amd_update_with),
+ };
+ 
+ /*
+@@ -15860,6 +15875,7 @@ static int amd_prepare_update(struct supertype *st,
+ 	case AMD_UPDATE_FORGET:
+ 	case AMD_UPDATE_TAKEOVER:
+ 	case AMD_UPDATE_RECOVER:
++	case AMD_UPDATE_WITH:
+ 		break;
+ 	default:
+ 		return 0;
+@@ -16033,6 +16049,7 @@ static void amd_spare_update(struct supertype *st,
+ 			 u->vol, u->slot);
+ 	v->mon.rebuilding = 1;
+ 	v->mon.replacing = u->replace;
++	v->mon.with_spare = 0;	/* --with is for the next replacement only */
+ 	v->mon.rebuild_slot = u->slot;
+ 	v->mon.rebuild_done = 0;
+ 	v->mon.rebuild_el = u->el;
+@@ -16176,6 +16193,25 @@ static void amd_takeover_update(struct supertype *st,
+ 	dprintf("array %d is a RAID0 of %d\n", u->major, n);
+ }
+ 
++/*
++ * WITH (monitor): mdadm --replace --with named the disk to replace a member
++ * with, before it asks md for the replacement; managemon takes it when md
++ * asks for a spare (amd_replace_with).
++ */
++static void amd_with_update(struct amd_super *super,
++			    const struct amd_update_with *u)
++{
++	struct amd_vol *v = amd_vol_by_id(super, u->vol_id);
++
++	if (!v) {
++		amd_kmsg("subarray-%d: cannot take disk %016llx for the replacement: the volume changed meanwhile",
++			 u->vol, (unsigned long long)u->spare);
++		return;
++	}
++	v->mon.with_member = u->member;
++	v->mon.with_spare = u->spare;
++}
++
+ static void amd_process_update(struct supertype *st,
+ 			       struct metadata_update *update)
+ {
+@@ -16228,6 +16264,9 @@ static void amd_process_update(struct supertype *st,
+ 	case AMD_UPDATE_RECOVER:
+ 		amd_recover_update(st, buf);
+ 		break;
++	case AMD_UPDATE_WITH:
++		amd_with_update(super, buf);
++		break;
+ 	}
+ }
+ 
+@@ -17273,6 +17312,53 @@ out:
+ 	amd_free(set);
+ }
+ 
++/*
++ * mdadm --replace --with @with: the disk of the container to replace a
++ * member of volume @vol with.  As the AMD driver's Transform onto another
++ * set of disks takes any disk of the set ("including disks that might be
++ * already in the array", AMD RAID User Guide 4.4.3): a global hot spare,
++ * a dedicated one of the volume, or another initialized AMD RAID disk,
++ * with room for the member's element (amd_spare_fits) - not a member, nor
++ * a dedicated spare of another volume, which is that one's.  The disk, or
++ * NULL (said why).
++ */
++static struct amd_disk *amd_with_disk(struct amd_super *super,
++				      unsigned long vol, char *with)
++{
++	struct amd_vol *v = &super->vol[vol];
++	char *path = amd_dev_file(with);
++	struct amd_element el;
++	struct amd_disk *d;
++	struct stat stb;
++	int owner;
++
++	if (!path || stat(path, &stb) != 0 || !S_ISBLK(stb.st_mode)) {
++		pr_err("%s is not a block device\n", with);
++		return NULL;
++	}
++	d = amd_devt_disk(super, major(stb.st_rdev), minor(stb.st_rdev));
++	if (!d) {
++		pr_err("%s is not a disk of the container: mdadm --add it there first\n",
++		       with);
++		return NULL;
++	}
++	if (amd_in_volume(v, d->device_id)) {
++		pr_err("%s is a member of subarray-%lu already\n", with, vol);
++		return NULL;
++	}
++	owner = amd_dedicated_owner(super, d->device_id);
++	if (owner >= 0 && owner != (int)vol) {
++		pr_err("%s is a dedicated hot spare of subarray-%d\n", with, owner);
++		return NULL;
++	}
++	if (!amd_spare_fits(super, v, d->device_id, &el)) {
++		pr_err("%s has no room for a member of subarray-%lu, or is no online, up-to-date AMD RAID disk\n",
++		       with, vol);
++		return NULL;
++	}
++	return d;
++}
++
+ /*
+  * mdadm <volume> --replace <member>: may md replace member @devname of
+  * @subarray by a spare now?  mdmon gives md the spare (amd_activate_spare)
+@@ -17281,26 +17367,23 @@ out:
+  * mirror or a RAID5 whole, running no other transform (rcblob
+  * RC_TransformCheck; AMD RAID User Guide 4.4.3).  The spare is the one a
+  * rebuild would take: the volume's dedicated spare, or a global one with
+- * room (amd_free_spare).
++ * room (amd_free_spare) - or the disk @with (amd_with_disk), which mdmon
++ * is told of before md is asked.
+  */
+ static int subarray_replace_amd(struct supertype *st, char *subarray,
+ 				char *devname, char *with)
+ {
+ 	char *container = st->container_devnm[0] ? st->container_devnm : st->devnm;
+ 	struct amd_super *super;
++	struct amd_update_with *u;
+ 	struct amd_element el;
+-	struct amd_disk *d;
++	struct amd_disk *d, *wd = NULL;
+ 	struct amd_vol *v;
+ 	struct stat stb;
+ 	unsigned long vol;
+ 	char *ep, *name = devname;
+ 	int cfd, rv = 1;
+ 
+-	if (with) {
+-		pr_err("%s: mdmon takes the spare for an AMD volume: --with is not supported\n",
+-		       with);
+-		return 1;
+-	}
+ 	devname = amd_dev_file(devname);
+ 	if (!devname || stat(devname, &stb) != 0 || !S_ISBLK(stb.st_mode)) {
+ 		pr_err("%s is not a block device\n", name);
+@@ -17350,13 +17433,33 @@ static int subarray_replace_amd(struct supertype *st, char *subarray,
+ 		       name, container);
+ 		goto out;
+ 	}
+-	if (!amd_free_spare(super, v, NULL, &el)) {
++	if (with) {
++		wd = amd_with_disk(super, vol, with);
++		if (!wd)
++			goto out;
++	} else if (!amd_free_spare(super, v, NULL, &el)) {
+ 		pr_err("%s: no spare with room to replace it: mdadm --add one to the container, or --add-spare one to subarray-%lu\n",
+ 		       name, vol);
+ 		goto out;
+ 	}
++	if (wd) {
++		u = xcalloc(1, sizeof(*u));
++		u->type = AMD_UPDATE_WITH;
++		u->vol = vol;
++		u->vol_id = __le64_to_cpu(v->ld->id.id);
++		u->member = d->device_id;
++		u->spare = wd->device_id;
++		st->update_tail = &st->updates;
++		append_metadata_update(st, u, sizeof(*u));
++		/* the monitor has it once this returns (handle_message) */
++		if (flush_metadata_updates(st) != 0) {
++			pr_err("%s: cannot tell mdmon to take %s\n", name, with);
++			goto out;
++		}
++	}
+ 	rv = 0;
+ out:
++	amd_drop_updates(st);
+ 	st->ss->free_super(st);
+ 	return rv;
+ }
+@@ -17473,6 +17576,31 @@ static int amd_replace_wanted(struct active_array *a, struct amd_vol *v,
+ 	return 0;
+ }
+ 
++/*
++ * The disk mdadm --replace --with named for member @slot of @v, volume
++ * @vol (AMD_UPDATE_WITH), with its element into @el.  NULL if none was
++ * named, or if it has no room now: then that is said once, and the
++ * replacement takes a spare as a rebuild would - md too replaces a member
++ * of a native array with another spare if the one named is not there.
++ */
++static struct amd_disk *amd_replace_with(struct amd_super *super,
++					 struct amd_vol *v, int vol, int slot,
++					 struct amd_element *el)
++{
++	struct amd_disk *d;
++
++	if (!v->mon.with_spare ||
++	    __le64_to_cpu(v->el[slot].id.id) != v->mon.with_member)
++		return NULL;
++	d = amd_spare_fits(super, v, v->mon.with_spare, el);
++	if (!d) {
++		amd_kmsg("subarray-%d: disk %016llx named to replace member %d with has no room now: taking a spare",
++			 vol, (unsigned long long)v->mon.with_spare, slot);
++		v->mon.with_spare = 0;
++	}
++	return d;
++}
++
+ /*
+  * A managed volume with a member out of service (recorded so in the
+  * config: flags 0x4030, or no disk) gets that member's own disk back if
+@@ -17531,9 +17659,15 @@ static int amd_activate_spare(struct amd_super *super,
+ 		if (d)
+ 			break;
+ 	}
+-	/* or a member to replace, onto a spare as a rebuild would take */
++	/*
++	 * or a member to replace: onto the disk mdadm --replace --with named,
++	 * else onto a spare as a rebuild would take
++	 */
+ 	if (!d && amd_replace_wanted(a, v, &slot)) {
+-		d = amd_free_spare(super, v, NULL, &el);
++		d = amd_replace_with(super, v, a->info.container_member, slot,
++				     &el);
++		if (!d)
++			d = amd_free_spare(super, v, NULL, &el);
+ 		replace = 1;
+ 	}
+ 	if (!d)
+-- 
+2.47.3
+

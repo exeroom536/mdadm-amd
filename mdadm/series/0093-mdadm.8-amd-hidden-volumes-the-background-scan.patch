@@ -1,0 +1,72 @@
+From e20011e9ebcfb3db6948332147d3964e6297d5f9 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 03:11:47 +0500
+Subject: [PATCH 093/145] mdadm.8: amd - hidden volumes, the background scan
+
+--update=hidden / no-hidden and background-scan / no-background-scan of
+--update-subarray: what the AMD drivers do with them, that mdadm does
+not start a hidden volume, and md's counterpart of the scan, a check
+(mdcheck, mdcheck_start.timer).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in | 35 +++++++++++++++++++++++++++++++++--
+ 1 file changed, 33 insertions(+), 2 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index 7ef35114..a4c2b5cd 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -2474,9 +2474,13 @@ option. The supported options are
+ .BR no\-bitmap ,
+ .BR read\-cache ,
+ .BR no\-read\-cache ,
+-.B write\-back
++.BR write\-back ,
++.BR no\-write\-back ,
++.BR hidden ,
++.BR no\-hidden ,
++.B background\-scan
+ and
+-.BR no\-write\-back .
++.BR no\-background\-scan .
+ 
+ The
+ .B name
+@@ -2508,6 +2512,33 @@ options set the cache policy the AMD drivers (for Windows and Linux) use
+ for the volume; md does not cache.  Supported only for AMD subarrays,
+ also while the array is running.
+ 
++The
++.B hidden
++and
++.B no\-hidden
++options hide a volume from the OS and show it again, as Hide and Un-Hide
++of the AMD RAID software do: the AMD drivers give the OS no disk of a
++hidden volume, and mdadm does not start it.
++.I mdadm \-\-examine
++says which volumes are hidden.  Supported only for AMD subarrays, and only
++while the array is not running.
++
++The
++.B background\-scan
++and
++.B no\-background\-scan
++options turn the background scan of the AMD drivers on and off for the
++volume: running it, they check it round after round.  md does not scan in
++the background; its counterpart is a check
++.RB ( "echo check > /sys/block/mdX/md/sync_action" ,
++see
++.BR md (4)),
++which the
++.B mdcheck
++script runs on a schedule (its systemd timer
++.BR mdcheck_start.timer ).
++Supported only for AMD subarrays, also while the array is running.
++
+ .TP
+ .B \-\-examine
+ The device should be a component of an md array.
+-- 
+2.47.3
+

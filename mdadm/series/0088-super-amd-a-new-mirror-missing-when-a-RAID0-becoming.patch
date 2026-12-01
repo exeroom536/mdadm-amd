@@ -1,0 +1,58 @@
+From 3c147a7cc7080e3ae2e957493c12a1141d593029 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 00:42:20 +0500
+Subject: [PATCH 088/145] super-amd: a new mirror missing when a RAID0 becoming
+ a RAID10 starts is offline
+
+md recovers the new mirrors of a RAID0 becoming a RAID10 all together,
+onto the disks recorded for them (amd_activate_mirrors): one whose disk
+is not there when the volume is started anyway (mdadm -R) held the
+migration for good, the volume a RAID10 without its mirrors.  The AMD
+driver takes an element it does not find out of service at start-up
+(rcblob RC_ValidateLogicalElement) and goes on with the transform
+(RC_CheckTransformStatus).  So does mdmon now, as for a missing member
+(amd_mark_missing): the mirror offline (0x30), the others recovered, the
+RAID10 critical at the end; the missing disk, back, is rebuilt in place.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/super-amd.c b/super-amd.c
+index b9b9c813..3ff38fb1 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -11006,6 +11006,29 @@ static void amd_mark_missing(struct active_array *a, struct amd_vol *v)
+ 	int i;
+ 
+ 	for (i = 0; i < v->nel; i++) {
++		/*
++		 * A new mirror of a RAID0 becoming a RAID10 whose disk is not
++		 * here (started with mdadm -R): offline as well.  md recovers
++		 * the new mirrors all together (amd_activate_mirrors), so the
++		 * migration would wait for that disk for good; the AMD driver
++		 * takes an element it does not find out of service at start-up
++		 * (RC_ValidateLogicalElement) and goes on with the others
++		 * (RC_CheckTransformStatus @0018ec70) - the RAID10 it makes
++		 * critical, the mirror rebuilt in place once its disk is back
++		 * (amd_spare_own).
++		 */
++		if (v->grow == AMD_GROW_MIRRORS && amd_grow_target(v, i) &&
++		    amd_element_usable(&v->el[i]) &&
++		    !amd_member_disk(super, __le64_to_cpu(v->el[i].id.id))) {
++			if (amd_fail_element(super, v, i, AMD_ELEMENT_OFFLINE)) {
++				amd_kmsg("subarray-%d: new mirror %d (disk %016llx) is missing, recorded as offline: the migration goes on without it",
++					 a->info.container_member, i,
++					 (unsigned long long)__le64_to_cpu(v->el[i].id.id));
++				/* managemon gave up on the mirrors while it was in */
++				a->check_degraded = 1;
++			}
++			continue;
++		}
+ 		/*
+ 		 * Not yet md's (the new members of a migration onto more
+ 		 * disks), or a RAID0's new member md fills by the reshape
+-- 
+2.47.3
+

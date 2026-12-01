@@ -1,6 +1,6 @@
 # Test suite
 
-Functional tests of mdadm's AMD RAIDXpert2 support (`--metadata=amd`, `super-amd.c`): 856 checks in 86
+Functional tests of mdadm's AMD RAIDXpert2 support (`--metadata=amd`, `super-amd.c`): 865 checks in 87
 stages, on images of real AMD RAID disks, of disks made by the board's own RAID firmware in emulation, and of
 disks this mdadm makes. Everything runs on loop devices of sparse files (plus LIO SCSI disks backed by files for
 the udev stages); no real disk is touched unless you provide the optional AMD controller disks below.
@@ -16,7 +16,8 @@ array it finds, loads and unloads kernel modules, and puts udev rules and system
   of 26 `scsi_debug`; md `linear` is not needed;
 - systemd (stage 39 runs `mdmon@` and `mdadm-last-resort@` units from the tree);
 - `gcc`, `python3`, `xz`, `btrfs-progs`, `e2fsprogs`, `util-linux` (`losetup`, `sfdisk`, `blkdiscard`, `lsblk`),
-  `dmsetup`, `udev`; for stage 40 also `xfsprogs`, `cryptsetup` and `lvm2` (skipped without them);
+  `dmsetup`, `udev`; for stage 40 also `xfsprogs`, `cryptsetup` and `lvm2`, for part of stage 53 `strace` (skipped
+  without them);
 - about 20 GB free in the work directory (`WORKDIR`, default `/var/tmp/mdadm-amd-tests`): images of up to 10 TB
   are sparse, and the volumes md resyncs live on a compressed btrfs image (16 GB, a few GB used);
 - 2 CPUs and 2 GB of RAM are enough.
@@ -37,7 +38,7 @@ Build mdadm from upstream with the patch (as in [docs/install.md](../docs/instal
 
 ```sh
 git clone https://github.com/md-raid-utilities/mdadm.git && cd mdadm
-git checkout 4cd7d33c
+git checkout 2a52d0ba
 git apply ../mdadm-amd/mdadm/mdadm-amd.patch
 make -j4 mdadm mdmon
 ```
@@ -100,7 +101,7 @@ about the X399 fixture (its dump has no LBA 0), printed by `-E` inside checks.
 | 20 | review fixes: `-C` while md rebuilds onto the same spare, the md bitmap header, the kernel refusing the bitmap (an `LD_PRELOAD` shim built with gcc), `--update=no-bitmap`, lockless bitmaps |
 | 21 | a stale disk joins its container; a foreign set and a reused disk do not (the last needs the AMD controller disks) |
 | 22 | `-C --bitmap` refused in one line; volume names at assembly as IMSM's |
-| 23 | the Legacy repair by mdadm without mdmon; `--add` of a NOT_INITIALIZE NVMe refused (needs the AMD controller disks) |
+| 23 | the Legacy repair by mdadm without mdmon; `--add` of a NOT_INITIALIZE NVMe: refused with a partition table, taken blank as Initialize takes it (needs the AMD controller disks) |
 | 24, 26 | `--add` of a former member during a recorded rebuild; long names; mdmon's refusals reach mdadm, `--remove`, 4Kn disks |
 | 27 | TRIM of mirrors as the AMD driver allows it (needs the AMD controller disks); `--grow` of a RAIDABLE |
 | 28, 29 | volume handles in order as the firmware assigns them; first `-I` of interrupted and degraded volumes |
@@ -121,7 +122,7 @@ about the X399 fixture (its dump has no LBA 0), printed by `-E` inside checks.
 | 50 | a rebuild target that lost the end of its rebuild (a power cut, the write cache gone): its member is recorded offline before mdmon writes it the live configuration and is rebuilt in place from 0; the rebuilds of other volumes onto it go on; md check 0 |
 | 51 | `--grow --raid-devices=N` of a RAID5 and `--level=5 --layout=right-asymmetric` of a RAID1 of 2, as `rcadm -T -r5`: the packets and the log as AMD writes them, md held behind the log; stopped midway or before the first region - goes on from the mark; a member failed midway; refused with no spare, another chunk or layout, a backup file, an md bitmap, more disks and another chunk at once for data moved already; AMD's own migrations midway ended by mdmon as the AMD driver ends them |
 | 52 | two disks away together: a volume on both of them taken back without a rebuild when they come back with one packet, not with different ones; a free disk with the packet mdmon took over from the AMD driver gets the live configuration after mdmon restarts |
-| 53 | `--grow --chunk` of a RAID5 (also with `--raid-devices`) and of a RAID10, recorded as an AMD migration: the packets and the log, md held behind the log, goes on from the mark or from 0; one such migration in a container at a time; refused for other levels, sizes, layouts, with more disks for data moved already; AMD's own chunk changes of two volumes at once (rcraid) ended one after the other as the AMD driver ends them |
+| 53 | `--grow --chunk` of a RAID5 (also with `--raid-devices`) and of a RAID10, recorded as an AMD migration: the packets and the log, md held behind the log, goes on from the mark or from 0; one such migration in a container at a time; refused for other levels, sizes, layouts, with more disks for data moved already; AMD's own chunk changes of two volumes at once (rcraid) ended one after the other as the AMD driver ends them; a RAID10 chunk change with a write held right at its start: the data as written (a bug of md raid10 before kernel 7.3, worked around in `--grow`; 1.6.4 fails on such a kernel; needs `strace`) |
 | 54 | `--grow --raid-devices=N` of a RAID0, as `rcadm -T -r0` (md: raid4 without parity, then raid0 again): the packets and the log as AMD writes them, md held behind the log, goes on from the mark or from 0; AMD's own RAID0 migrations midway ended by mdmon; one in its first stripes taken through them as it is assembled |
 | 55 | migrations stopped before their first region (log at 0, or no log at all) go on from 0 as the AMD driver does: RAID5 + a disk, RAID1 -> RAID5, a chunk change, RAID0 + a disk; two migrations the AMD driver left in a container (midway, and both at 0): all assembled, carried out one after the other, the waiting one held even when writable, both ended as rcraid ends them |
 | 56 | volumes the AMD driver recorded OFFLINE (both members missing, nothing written): taken back without a rebuild when their disks come back together with one packet, at once or disk by disk, not with different packets or a member missing; a member left missing (0x20) is recorded offline before the first write; a disk md runs in sync but mdmon left behind gets the live configuration, a chunk change then runs |
@@ -142,6 +143,7 @@ about the X399 fixture (its dump has no LBA 0), printed by `-E` inside checks.
 | 71 | the end of the AMD driver's own migrations cut short in their last milliseconds (rcraid's records of those moments): a RAID0 of 2 → 3 with its log "completed" goes on from the log's mark, with its "100 %" record (67.29 %, the log there or cleared) runs at once as a RAID0 of 3; a RAID5 of 3 → 4 with its log "completed" at the end runs at once as a RAID5 of 4 and is ended by mdmon as the AMD driver ends it |
 | 72 | a stale member of an uninitialized RAID1 that the BIOS menu took out of the second LD copy only, the NVMe disks coming before the SATA ones: md rebuilds it, and as the initialization ends `mdmon` records it offline in the LD kept (CRITICAL), so that a rebuild cut short goes on from its mark (1.6.1 to 1.6.3 recorded it in service: assembled in sync after a cut) |
 | 73 | a RAID0 of 2 → 3 grown under O_DIRECT reads, AMD and md 1.2: no wrong read, also of the reads across the level change raid4 → raid0 at the end (a bug of md in kernels 6.6 to 6.17 and 5.15.y to 6.12.y, worked around in `--grow`; 1.6.3 fails on such a kernel), the data as written |
+| 74 | `mdadm.conf` written with `-Es` or `-Ds` before the container UUID moved (the disk with the lowest DeviceID gone): `-As`, and `-I` disk by disk also with `AUTO +imsm +1.x -all`, assemble the container and the volume under the names of `mdadm.conf` and say to update it; a member line with another volume UUID does not take the container (1.6.4 assembled nothing, or under other names) |
 
 Fixtures and where they come from: [fixtures/README.md](fixtures/README.md). `helpers/` has the scripts that
 forge metadata with valid checksums for some stages; `../tools/amdraid_dump.py` parses it.

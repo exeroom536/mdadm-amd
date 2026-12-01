@@ -1,0 +1,52 @@
+From 23253cb6e9b6b68b76d7e6e09a7499fe5d7af11f Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 05:12:09 +0500
+Subject: [PATCH 074/145] Grow: leave the one-volume rule of a takeover to the
+ metadata
+
+remove_disks_for_takeover() refused a takeover of a member array whose
+container has another one.  That is IMSM's rule, as all volumes of an
+IMSM container span the same disks, and imsm_analyze_change() checks it
+too - now before the mirrors go (previous patch).  AMD RAID keeps the
+disks per volume: a RAID10 there can become a RAID0 next to other
+volumes.  DDF has no reshape_super(), and is refused before.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Grow.c | 20 --------------------
+ 1 file changed, 20 deletions(-)
+
+diff --git a/Grow.c b/Grow.c
+index 7357adb3..1622e4aa 100644
+--- a/Grow.c
++++ b/Grow.c
+@@ -1030,26 +1030,6 @@ int remove_disks_for_takeover(struct supertype *st,
+ 	struct mdinfo *remaining;
+ 	int slot;
+ 
+-	if (st->ss->external) {
+-		int rv = 0;
+-		struct mdinfo *arrays = st->ss->container_content(st, NULL);
+-		/*
+-		 * containter_content returns list of arrays in container
+-		 * If arrays->next is not NULL it means that there are
+-		 * 2 arrays in container and operation should be blocked
+-		 */
+-		if (arrays) {
+-			if (arrays->next)
+-				rv = 1;
+-			sysfs_free(arrays);
+-			if (rv) {
+-				pr_err("Error. Cannot perform operation on %s- for this operation "
+-				       "it MUST be single array in container\n", st->devnm);
+-				return rv;
+-			}
+-		}
+-	}
+-
+ 	if (sra->array.level == 10)
+ 		nr_of_copies = layout & 0xff;
+ 	else if (sra->array.level == 1)
+-- 
+2.47.3
+

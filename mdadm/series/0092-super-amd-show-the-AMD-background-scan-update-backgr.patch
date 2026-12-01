@@ -1,0 +1,124 @@
+From 0ba9e41f02dc656a19001d69f9197d40469033fe Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 03:10:47 +0500
+Subject: [PATCH 092/145] super-amd: show the AMD background scan;
+ --update=background-scan
+
+LD Attribute 0x400 turns on the AMD driver's background scan (rcadm -M
+-sa on / off; rcblob RC_ConfigArrayScan and RC_GetNextArrayScanDevice
+take only LDs with it).  It was kept as it was; -E and now -D of a
+member array show it with the AMD cache policy, and --update-subarray=N
+--update=background-scan / no-background-scan sets and clears it in both
+copies of the LD, also while the volume runs: md does not scan, the AMD
+driver does when it runs the volume.  Its log at AllocatedSpace + 2 of
+element [0][0] (RC_ArrayScanLogIo) mdmon leaves alone, as before.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 47 ++++++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 36 insertions(+), 11 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index c9978bcd..48cb22eb 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -101,16 +101,23 @@
+ 
+ /* Attribute bits */
+ #define AMD_ATTR_BITMAP		0x1	/* the volume keeps a write-intent bitmap */
+-/* the rest only shown by --examine (rcblob 9.3.3) */
++/* only shown by --examine (rcblob 9.3.3) */
+ #define AMD_ATTR_BITMAP_CHECK	0x4	/* bits set in it: a check is due (RC_ConfigBitmap) */
+ #define AMD_ATTR_RAID5_RMW	0x100	/* RAID5 stripe writes (RC_DetermineRAID56StripeType) */
+-#define AMD_ATTR_SCAN		0x400	/* background array scan (RC_GetNextArrayScanDevice @001907a0) */
+ /*
+  * Hidden from the OS (Hide in the menu, rcadm -M -h): the AMD driver gives
+  * it no disk (rcblob RC_STH_SyncLogicalArrays @00102460), the menu adds
+  * ", Hidden" (RAIDCoreDxe FUN_0000e410).  rcblob RC_SetAttribute @00166900.
+  */
+ #define AMD_ATTR_HIDDEN		0x200
++/*
++ * Background scan on (rcadm -M -sa on): the AMD driver checks the volume
++ * round after round (rcblob RC_ConfigArrayScan @00133d20 and
++ * RC_GetNextArrayScanDevice @001907a0 take only LDs with it), its progress
++ * in a log at AllocatedSpace + 2 of element [0][0] (RC_ArrayScanLogIo
++ * @001949c0) that mdmon leaves alone, as the md bitmap does.
++ */
++#define AMD_ATTR_SCAN		0x400
+ 
+ /* RC_LogicalDevice.Cache: the AMD driver's cache (RAIDCoreDxe FUN_0001d234, FUN_000158d4) */
+ #define AMD_CACHE_READ		0x80000000	/* menu "Read Cache": read-ahead */
+@@ -6507,6 +6514,23 @@ static void amd_print_attribute(__u32 attr)
+ 	printf("%s\n", n ? ")" : "");
+ }
+ 
++/*
++ * What the AMD drivers do for volume @ld and md does not: their own cache
++ * (Linux reads through its page cache) and their background scan (md
++ * checks a volume when told to: mdcheck).  @w: the width of the names.
++ */
++static void amd_print_driver(const struct amd_ld *ld, int w)
++{
++	__u32 cache = __le32_to_cpu(ld->cache);
++
++	printf("%*s : read %s, write %s\n", w, "AMD driver cache",
++	       cache & AMD_CACHE_READ ? "ahead" : "on request",
++	       cache & AMD_CACHE_WRITE_BACK ? "back" : "through");
++	printf("%*s : %s\n", w, "AMD driver scan",
++	       __le32_to_cpu(ld->attribute) & AMD_ATTR_SCAN ?
++	       "on, in the background" : "off");
++}
++
+ static void amd_print_volume(struct amd_super *super, int vol)
+ {
+ 	struct amd_vol *v = &super->vol[vol];
+@@ -6550,10 +6574,7 @@ static void amd_print_volume(struct amd_super *super, int vol)
+ 	       __le32_to_cpu(ld->state) == AMD_LD_STATE_LOCKED ?
+ 	       ": a member had an ATA password set, AMD driver 9.3.3.291)" :
+ 	       state ? ")" : "");
+-	/* the AMD driver's own cache; md has none, Linux reads through its page cache */
+-	printf("    AMD driver cache : read %s, write %s\n",
+-	       __le32_to_cpu(ld->cache) & AMD_CACHE_READ ? "ahead" : "on request",
+-	       __le32_to_cpu(ld->cache) & AMD_CACHE_WRITE_BACK ? "back" : "through");
++	amd_print_driver(ld, 20);
+ 	if (amd_vol_hidden(v))
+ 		printf("              Hidden : yes - not started (AMD gives the OS no disk of it)\n");
+ 	if (ld->transform_type || ld->last_operation)
+@@ -6782,9 +6803,7 @@ static void detail_super_amd(struct supertype *st, char *homehost,
+ 		       __le32_to_cpu(ld->state));
+ 		printf("          AMD Task : ");
+ 		amd_print_task(ld);
+-		printf("         AMD Cache : read %s, write %s\n",
+-		       __le32_to_cpu(ld->cache) & AMD_CACHE_READ ? "ahead" : "on request",
+-		       __le32_to_cpu(ld->cache) & AMD_CACHE_WRITE_BACK ? "back" : "through");
++		amd_print_driver(ld, 18);
+ 		if (ld->spare_count)
+ 			printf("  Dedicated Spares : %u\n",
+ 			       __le32_to_cpu(ld->spare_count));
+@@ -13636,8 +13655,8 @@ static void amd_migrate_update(struct supertype *st,
+ /*
+  * mdadm --update-subarray: the AMD driver's cache policy of a volume (LD
+  * Cache: read-ahead, write back - what the menu and RAIDXpert2 set, used by
+- * the Windows driver; md has no such cache), its Attribute bits (hidden) or
+- * its name (DevicePrivate).
++ * the Windows driver; md has no such cache), its Attribute bits (hidden,
++ * background scan) or its name (DevicePrivate).
+  */
+ struct amd_update_subarray {
+ 	int type;
+@@ -13792,6 +13811,12 @@ static int update_subarray_amd(struct supertype *st, char *subarray,
+ 	case UOPT_NO_HIDDEN:
+ 		u.attr_clear = AMD_ATTR_HIDDEN;
+ 		break;
++	case UOPT_BACKGROUND_SCAN:
++		u.attr_set = AMD_ATTR_SCAN;
++		break;
++	case UOPT_NO_BACKGROUND_SCAN:
++		u.attr_clear = AMD_ATTR_SCAN;
++		break;
+ 	case UOPT_NAME:
+ 		if (!ident || !amd_name_ok(super, ident->name, vol))
+ 			return 2;
+-- 
+2.47.3
+

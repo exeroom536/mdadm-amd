@@ -1,0 +1,219 @@
+From 4c966b301677ad6409c3589701dff274306f9d7a Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 00:49:54 +0500
+Subject: [PATCH 078/145] super-amd: of two disks with one DeviceID, the one
+ the BIOS takes, for good
+
+A copy of a member made by dd (a cloning tool) carries its DeviceID.  Of
+two alike, mdadm took the one read first - a matter of device names:
+with the names swapped at the next boot the volumes ran on the other
+disk, stale (RAID1 mismatch_cnt 16384, RAID0 data lost; on loop
+devices).  And a load afresh (mdadm -I of a disk after the copy) could
+start a volume on the copy while mdmon wrote to the disk the other
+volumes run on.
+
+Of two alike now the disk md runs in a volume, then the one the DeviceID
+was made for: the hash of its serial number, by which RAIDCoreDxe finds
+the disk of a PD - the BIOS reads the original, the copy is "New" there
+(the AMD UEFI driver in a VM, the copy on a lower and on a higher port).
+As rcraid would not tell them apart (rcraid 9.3.3-00302 took the copy on
+the lower port, rcblob RC_ResolveConflictPhysicalDevice: the higher
+generation wins, else the first disk found), mdmon writes the
+configuration again once it has left a copy out, at start or as one is
+attached: the disk taken is newer from then on, for mdadm, the BIOS and
+rcraid alike (rcraid then took it).  The Windows driver 9.3.3.218 goes
+by the port alone: it takes the disk on the lower port whatever its
+generation (in a VM) - mdadm.8 says to detach or wipe the copy.  Nothing
+is written to the copy; mdmon says in the kernel log which disk it
+leaves out.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 130 ++++++++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 121 insertions(+), 9 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index f8281bcd..d7913b44 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -704,6 +704,12 @@ struct amd_super {
+ 	__u64 taken_gen;
+ 	__u64 taken_sum;
+ 	int from_md;		/* the disks of a running container (amd_load_md) */
++	/*
++	 * a disk left out for one with its DeviceID (a copy) that the AMD
++	 * driver would not tell from it: that DeviceID, or 0
++	 * (amd_copy_replaces)
++	 */
++	__u64 copy_tie;
+ 	int attached;		/* add_to_super took a disk in, nothing to init */
+ 	int add_checked;	/* mdadm --add: amd_check_add passed, the disk may be initialized */
+ 	__u64 add_id;		/* mdadm --add: DeviceID the disk had, if it was ours */
+@@ -771,6 +777,8 @@ static int amd_others_overlap(struct amd_super *super, const struct amd_vol *v,
+ 			      __u64 id, unsigned long long start,
+ 			      unsigned long long len);
+ static void amd_kmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++static int amd_disk_serial(int fd, unsigned char *sn);
++static __u64 amd_serial_hash(const unsigned char *sn);
+ 
+ /*
+  * Checksum used by every RAIDCore structure: xor of 64-bit words, each
+@@ -2722,21 +2730,96 @@ static void amd_free_disk(struct amd_disk *d)
+ 	free(d);
+ }
+ 
++/* md runs disk @d in a volume: an array of a container holds it */
++static int amd_md_runs_disk(const struct amd_disk *d)
++{
++	struct dirent *de;
++	char path[64];
++	int runs = 0;
++	DIR *dir;
++
++	snprintf(path, sizeof(path), "/sys/dev/block/%d:%d/holders",
++		 d->major, d->minor);
++	dir = opendir(path);
++	while (dir && !runs && (de = readdir(dir)) != NULL) {
++		struct mdinfo *sra;
++
++		if (strncmp(de->d_name, "md", 2) != 0)
++			continue;
++		sra = sysfs_read(-1, de->d_name, GET_VERSION);
++		runs = sra && is_subarray(sra->text_version);
++		sysfs_free(sra);
++	}
++	if (dir)
++		closedir(dir);
++	return runs;
++}
++
++/*
++ * Disk @d is the one its DeviceID was made for: the BIOS (RAIDCoreDxe
++ * FUN_00019904) and mdadm (amd_disk_id) give a disk the hash of its serial
++ * number, and the BIOS menu finds the disk of a PD by that hash alone
++ * (FUN_00019b58) - a copy, with another serial number, is "New" there.
++ * 0 also if the disk does not tell its serial number (a loop device).
++ */
++static int amd_disk_own_id(const struct amd_disk *d)
++{
++	int fd = amd_dev_open(d->major, d->minor, O_RDONLY);
++	unsigned char sn[20];
++	int own;
++
++	if (!is_fd_valid(fd))
++		return 0;
++	own = amd_disk_serial(fd, sn) == 0 &&
++	      amd_serial_hash(sn) == d->device_id;
++	close(fd);
++	return own;
++}
++
++/*
++ * Of @old and @disk, two disks with one DeviceID: > 0 if @disk is the
++ * disk of the set, < 0 if @old is, 0 if nothing tells.  The newer commit
++ * block first: md wrote to it since (the AMD driver too keeps the disk
++ * with the higher generation, the other gets a new DeviceID in memory:
++ * rcblob RC_ResolveConflictPhysicalDevice @00130ac0).  Of two alike (a
++ * copy made by dd, nothing written since), the one md runs in a volume:
++ * mdmon writes to it, and a load afresh - mdadm -I of the copy, or of a
++ * disk after it - is not to start another volume on the copy.  Then the
++ * disk the DeviceID was made for (amd_disk_own_id).
++ */
++static int amd_copy_cmp(const struct amd_disk *old, const struct amd_disk *disk)
++{
++	int r;
++
++	if (disk->commit_valid != old->commit_valid)
++		return disk->commit_valid - old->commit_valid;
++	if (disk->generation != old->generation)
++		return disk->generation > old->generation ? 1 : -1;
++	if (disk->packet_number != old->packet_number)
++		return disk->packet_number > old->packet_number ? 1 : -1;
++	r = amd_md_runs_disk(disk) - amd_md_runs_disk(old);
++	if (r)
++		return r;
++	return amd_disk_own_id(disk) - amd_disk_own_id(old);
++}
++
+ /*
+  * @disk, just read, has the DeviceID of @old: a copy of a disk, both
+- * attached.  One of them is the disk of the set: the one with the newer
+- * commit block (md wrote to it since), of two alike the one read first -
+- * which is a matter of device names, so say which is left out.  Returns 1
+- * if that is @old, now gone from @super.
++ * attached.  One of them is the disk of the set (amd_copy_cmp), of two
++ * nothing tells apart the one read first - which is a matter of device
++ * names, so say which is left out.  If the AMD driver would not tell them
++ * apart (the same generation: it takes the disk it finds first - rcraid
++ * 9.3.3-00302 took the copy on the lower port), mdmon writes the
++ * configuration again (copy_tie): the disk taken gets the newer one, and
++ * the next assembly takes it again, here and by rcraid, whatever the
++ * device names then (not by the Windows driver 9.3.3.218: it takes the
++ * disk on the lower port whatever its generation, q26win).  Returns 1 if
++ * the disk left out is @old, now gone from @super.
+  */
+ static int amd_copy_replaces(struct amd_super *super, struct amd_disk *old,
+ 			     struct amd_disk *disk)
+ {
+-	int newer = disk->commit_valid > old->commit_valid ||
+-		    (disk->commit_valid == old->commit_valid &&
+-		     (disk->generation > old->generation ||
+-		      (disk->generation == old->generation &&
+-		       disk->packet_number > old->packet_number)));
++	int newer = amd_copy_cmp(old, disk) > 0;
+ 	struct amd_disk *out = newer ? old : disk, *in = newer ? disk : old;
+ 	char *out_name = out->devname, *in_name = in->devname;
+ 	struct amd_disk **dp;
+@@ -2750,6 +2833,9 @@ static int amd_copy_replaces(struct amd_super *super, struct amd_disk *old,
+ 	pr_err("%s is not used: it has the DeviceID of %s (%016llx) - a copy of that disk?\n",
+ 	       out_name ? out_name : "a disk", in_name ? in_name : "another disk",
+ 	       (unsigned long long)in->device_id);
++	if (in->commit_valid && out->commit_valid &&
++	    out->generation >= in->generation)
++		super->copy_tie = in->device_id;
+ 	if (!newer)
+ 		return 0;
+ 	for (dp = &super->disks; *dp != old; dp = &(*dp)->next)
+@@ -9310,6 +9396,19 @@ static void amd_attach_update(struct supertype *st,
+ 			     !amd_disk_in_volumes(super, u->id)))
+ 		goto refuse;
+ 	d = amd_find_disk(super, u->id);
++	if (d && d->fd >= 0 && (d->major != u->major || d->minor != u->minor)) {
++		/*
++		 * A copy of a disk in service (dd): left out, as at assembly
++		 * (amd_copy_replaces) - and, should the AMD driver not tell
++		 * the two apart, the configuration is written again.
++		 */
++		amd_kmsg("disk %d:%d is not used: it has the DeviceID of %d:%d (%016llx) - a copy of that disk?",
++			 u->major, u->minor, d->major, d->minor,
++			 (unsigned long long)u->id);
++		if (u->commit_valid && u->generation >= d->generation)
++			super->copy_tie = u->id;
++		goto refuse;
++	}
+ 	if (d && d->fresh && d->fd < 0) {
+ 		amd_fresh_seen(super, d);
+ 		super->config_dirty = 1;
+@@ -14489,6 +14588,19 @@ static void amd_sync_metadata(struct supertype *st)
+ 		super->retyped = 0;
+ 		super->config_dirty = 1;
+ 	}
++	/*
++	 * A copy left out with the generation of the disk taken: the next
++	 * configuration makes it older, for this mdadm as for rcraid
++	 * (amd_copy_replaces; the Windows driver 9.3.3.218 takes the disk on
++	 * the lower port whatever its generation, q26win).  Nothing is written
++	 * to the copy.
++	 */
++	if (super->copy_tie && amd_all_disks_here(super)) {
++		amd_kmsg("disk %016llx: a copy of it is attached, not used; the configuration is written again, the copy is older from now on",
++			 (unsigned long long)super->copy_tie);
++		super->copy_tie = 0;
++		super->config_dirty = 1;
++	}
+ 	amd_flush_config(st);
+ 	amd_sync_ended_logs(super);
+ 	again = amd_sync_rebuilds(super);
+-- 
+2.47.3
+

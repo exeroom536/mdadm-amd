@@ -1,0 +1,98 @@
+From 1f2928bc1121a4da21bafb574f42755b46f9227e Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 08:00:27 +0500
+Subject: [PATCH 110/145] Manage: --replace a member of a member array if its
+ metadata records it
+
+--replace on a member array of a container is refused ("Cannot replace
+disks in a 'member' array, perform this operation on the parent
+container"), and on the container too ("only supported for native
+metadata"): md replaces a member of an external array only onto a spare
+mdmon gives it, and the replacement has to be recorded in the metadata.
+
+Add superswitch.subarray_replace(): a format whose mdmon gives md a spare
+for a member that wants replacement, and records the replacement, says
+whether that member may be replaced now (and why not).  Then --replace
+on the member array marks the member, as for a native array; mdmon takes
+the spare as it takes one to rebuild onto.  The array is not frozen for
+it: the manager leaves a frozen array alone.  --with is refused there:
+its device would have to be in the member array already, and mdmon
+chooses the spare.  Formats without the method (IMSM, DDF) behave as
+before.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Manage.c | 22 ++++++++++++++++++++--
+ mdadm.h  | 14 ++++++++++++++
+ 2 files changed, 34 insertions(+), 2 deletions(-)
+
+diff --git a/Manage.c b/Manage.c
+index e2f0d29d..027f758e 100644
+--- a/Manage.c
++++ b/Manage.c
+@@ -1232,7 +1232,7 @@ int Manage_replace(struct supertype *tst, int fd, struct mddev_dev *dv,
+ 		   unsigned long rdev, int verbose, char *devname)
+ {
+ 	struct mdinfo *mdi, *di;
+-	if (tst->ss->external) {
++	if (tst->ss->external && !tst->ss->subarray_replace) {
+ 		pr_err("--replace only supported for native metadata (0.90 or 1.x)\n");
+ 		return -1;
+ 	}
+@@ -1736,9 +1736,27 @@ int Manage_subdevs(char *devname, int fd,
+ 			pr_err("set device faulty failed for %s: %s\n", dv->devname, strerror(err));
+ 			goto abort;
+ 		case 'R': /* Mark as replaceable */
+-			if (subarray) {
++			if (subarray && !tst->ss->subarray_replace) {
+ 				pr_err("Cannot replace disks in a \'member\' array, perform this operation on the parent container\n");
+ 				rv = -1;
++			} else if (subarray) {
++				/*
++				 * mdmon gives md the spare, as one to rebuild
++				 * onto: md takes none for a member array itself,
++				 * nor one named with --with (not in the array).
++				 */
++				struct mddev_dev *w = dv->next;
++
++				while (w && w->disposition != 'W')
++					w = w->next;
++				rv = -1;
++				if (w)
++					pr_err("%s: mdmon takes the spare for a member array: --with is not supported\n",
++					       w->devname);
++				else if (tst->ss->subarray_replace(tst, subarray,
++								   dv->devname) == 0)
++					rv = Manage_replace(tst, fd, dv, rdev,
++							    verbose, devname);
+ 			} else {
+ 				if (!frozen) {
+ 					if (sysfs_freeze_array(&info) == 1)
+diff --git a/mdadm.h b/mdadm.h
+index 198a7203..5f1b8f84 100644
+--- a/mdadm.h
++++ b/mdadm.h
+@@ -1202,6 +1202,20 @@ extern struct superswitch {
+ 	 */
+ 	int (*subarray_spare)(struct supertype *st, char *subarray,
+ 			      char *devname, int add);
++	/**
++	 * subarray_replace() - May a member of a member array be replaced
++	 * now (optional)?
++	 * @st: Supertype from super_by_fd(); the container is loaded here.
++	 * @subarray: Subarray name.
++	 * @devname: The member, as named to mdadm.
++	 *
++	 * For metadata whose mdmon gives md a spare for a member that wants
++	 * replacement (--replace), as it gives one to rebuild onto, and
++	 * records the replacement: md takes no spare for a member array
++	 * itself.  Says why not if it cannot.  Returns 0 if it may.
++	 */
++	int (*subarray_replace)(struct supertype *st, char *subarray,
++				char *devname);
+ 	/* Check if reshape is supported for this external format.
+ 	 * st is obtained from super_by_fd() where st->subarray[0] is
+ 	 * initialized to indicate if reshape is being performed at the
+-- 
+2.47.3
+

@@ -1,8 +1,8 @@
-From 561bf4e012fe3a32ead33dca82e008e3d99c20a6 Mon Sep 17 00:00:00 2001
+From 92b4bb7d9b6336dc40eb4c9384269f5aff810010 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Tue, 24 Nov 2026 15:49:35 +0500
-Subject: [PATCH 59/62] super-amd: record offline a stale member the BIOS took
- out of one LD copy
+Subject: [PATCH 059/145] super-amd: record offline a stale member the BIOS
+ took out of one LD copy
 
 The AMD BIOS takes a stale member out of the second LD copy of an
 initialization only: a disk that missed a configuration, present when

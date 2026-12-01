@@ -1,0 +1,190 @@
+From ecbed60040870d89017e88298e9a34f4d30b8bc7 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 05:47:24 +0500
+Subject: [PATCH 118/145] super-amd: a spare given to another array leaves the
+ AMD set
+
+mdadm --monitor gives a global hot spare of an AMD container to a
+degraded array of its spare group (move_spare: --remove from the
+container, --add to the other array).  The removal dropped the spare
+role only, so the disk stayed an initialized AMD RAID disk with its
+label and its PD: the BIOS menu shows such a disk Ready, with all its
+room free, and would create a volume over the data of the md array that
+now has it (the menu in a VM).
+
+Free it as mdadm --zero-superblock does: wipe its label and drop its
+record from the configuration.  A disk with no label the BIOS and the
+Windows driver take for a non-RAID one, and leave alone.  Only in the
+process that gives spares - getinfo_super_disks has no other caller than
+mdadm --monitor; mdadm <container> --remove of a global spare still
+leaves it Ready, as Unassign Hot Spare of the menu does.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  |  5 +--
+ super-amd.c | 87 ++++++++++++++++++++++++++++++++++++++---------------
+ 2 files changed, 66 insertions(+), 26 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index 3c46c4de..e9fac097 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -556,8 +556,9 @@ moves a spare of another array of the same
+ .B spare\-group
+ or domain into the container by the same rule, and gives a global hot
+ spare of the container that is in no volume to a degraded array of
+-them; the disk leaves the container no longer a spare, as with
+-.BR \-\-remove .
++them; the disk leaves the AMD RAID set, its label wiped as with
++.BR \-\-zero\-superblock ,
++so that the firmware does not offer its space to a new volume.
+ Dedicated hot spares and initialized disks that are no spares stay.
+ .IP
+ TRIM reaches a RAID1 or RAID10 volume only while every member reads
+diff --git a/super-amd.c b/super-amd.c
+index 4cbcdb37..e7551f3f 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -10787,31 +10787,36 @@ out:
+ 	return rv;
+ }
+ 
+-static int store_super_amd(struct supertype *st, int fd)
++/*
++ * Wipe the label of disk @fd, and drop its record from the configuration
++ * of its set (amd_forget): mdadm --zero-superblock.  The label is read
++ * again first: once it is wiped, the configuration of the disk's set can
++ * drop its record.  Not before: a disk whose label stayed while its record
++ * went would look like one of another set, with the volumes its own stale
++ * packet lists.
++ */
++static int amd_zero_disk(struct supertype *st, int fd)
+ {
+-	struct amd_super *one;
++	struct amd_super *one = amd_new_super();
+ 	int rv;
+ 
+-	/*
+-	 * Kill() frees the loaded metadata before asking us to store it.  The
+-	 * label is read again first: once it is wiped, the configuration
+-	 * of the disk's set can drop its record (amd_forget).  Not before: a
+-	 * disk whose label stayed while its record went would look like one
+-	 * of another set, with the volumes its own stale packet lists.
+-	 */
+-	if (st->sb == NULL) {
+-		one = amd_new_super();
+-		if (amd_load_disk(one, fd, NULL, 0) != 0 || !one->disks) {
+-			amd_free(one);
+-			one = NULL;
+-		}
+-		rv = amd_erase(fd);
+-		if (rv == 0 && one)
+-			amd_forget(st, one, fd);
+-		if (one)
+-			amd_free(one);
+-		return rv;
++	if (amd_load_disk(one, fd, NULL, 0) != 0 || !one->disks) {
++		amd_free(one);
++		one = NULL;
+ 	}
++	rv = amd_erase(fd);
++	if (rv == 0 && one)
++		amd_forget(st, one, fd);
++	if (one)
++		amd_free(one);
++	return rv;
++}
++
++static int store_super_amd(struct supertype *st, int fd)
++{
++	/* Kill() frees the loaded metadata before asking us to store it */
++	if (st->sb == NULL)
++		return amd_zero_disk(st, fd);
+ 	pr_err("storing AMD metadata on a single disk is not supported (volumes take --update-subarray)\n");
+ 	return 1;
+ }
+@@ -16745,6 +16750,14 @@ static mdadm_status_t get_spare_criteria_amd(struct supertype *st,
+ 	return MDADM_STATUS_SUCCESS;
+ }
+ 
++/*
++ * This process is mdadm --monitor, which asks for the disks of containers
++ * to move spares between the arrays of a spare group (getinfo_super_disks
++ * has no other caller): the global spare it removes from a container then
++ * goes to another array (move_spare).
++ */
++static int amd_spare_giver;
++
+ /*
+  * @d is a spare the container may give another array of its spare group
+  * (mdadm --monitor): a global hot spare as amd_free_spare takes one - in
+@@ -16766,9 +16779,9 @@ static int amd_spare_to_give(struct amd_super *super, const struct amd_disk *d)
+ /*
+  * The disks of the container, for mdadm --monitor moving spares between
+  * the arrays of a spare group (container_choose_spares): state 0 for a
+- * spare it may give (amd_spare_to_give), ACTIVE for the others; moved out,
+- * a global spare loses its role (subarray_spare_amd).  Failed members are
+- * FAULTY.  None is SYNC: the monitor counts the in-sync disks of a
++ * spare it may give (amd_spare_to_give), ACTIVE for the others; moved
++ * out, a global spare leaves the AMD set (subarray_spare_amd).  Failed
++ * members are FAULTY.  None is SYNC: the monitor counts the in-sync disks of a
+  * container against the members of one of its arrays to tell that mdmon
+  * has just taken a spare (as IMSM lays every volume on all its disks), and
+  * AMD volumes are on some of them.  A container to which the monitor
+@@ -16784,6 +16797,7 @@ static struct mdinfo *getinfo_super_disks_amd(struct supertype *st)
+ 
+ 	if (!super || !super->disks)
+ 		return NULL;
++	amd_spare_giver = 1;
+ 	info = xcalloc(1, sizeof(*info));
+ 	for (d = super->disks; d; d = d->next) {
+ 		if (d->removed || (!d->major && !d->minor))
+@@ -17244,6 +17258,20 @@ static char *amd_dev_file(char *devname)
+ 	return rdev ? map_dev(major(rdev), minor(rdev), 0) : NULL;
+ }
+ 
++/* mdadm --monitor gives global spare @devname to another array (move_spare) */
++static int amd_give_away(struct supertype *st, char *devname)
++{
++	int fd = dev_open(devname, O_RDWR | O_EXCL), rv;
++
++	if (!is_fd_valid(fd)) {
++		pr_err("%s: cannot open it to wipe its AMD label\n", devname);
++		return 1;
++	}
++	rv = amd_zero_disk(st, fd);
++	close(fd);
++	return rv;
++}
++
+ /*
+  * mdadm <volume> --add-spare <disk>: a disk of the container becomes a
+  * dedicated hot spare of the volume (a global one loses that role);
+@@ -17257,6 +17285,12 @@ static char *amd_dev_file(char *devname)
+  * writes only once the configuration on the disks has the change: a label
+  * without the role the PD still has would have the BIOS drop it at the
+  * next start (amd_label_spare).
++ * A global spare mdadm --monitor gives another array (amd_spare_giver)
++ * leaves the AMD set instead, freed as mdadm --zero-superblock frees it:
++ * its new array is md's or another container's, and a Ready disk left with
++ * the label would offer its room to a new volume in the BIOS menu, over
++ * the data of that array.  A disk with no label the BIOS and the Windows
++ * driver take for a non-RAID one, and leave alone (q26free, q26legadd).
+  */
+ static int subarray_spare_amd(struct supertype *st, char *subarray,
+ 			      char *devname, int add)
+@@ -17302,6 +17336,11 @@ static int subarray_spare_amd(struct supertype *st, char *subarray,
+ 		was_global = amd_drop_spare_roles(st, devname, &u);
+ 		if (was_global < 0)
+ 			goto out;
++		if (was_global && amd_spare_giver) {
++			amd_drop_updates(st);	/* the record goes as a whole */
++			rv = amd_give_away(st, devname);
++			goto out;
++		}
+ 	}
+ 	p = amd_pd_index(super, u.id);
+ 	if (subarray)
+-- 
+2.47.3
+

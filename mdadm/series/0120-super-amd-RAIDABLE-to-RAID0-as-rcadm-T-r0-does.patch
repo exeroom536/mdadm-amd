@@ -1,0 +1,436 @@
+From c91fb88667993a775d60fb5aae03382a335ae413 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 11:41:39 +0500
+Subject: [PATCH 120/145] super-amd: RAIDABLE to RAID0, as rcadm -T -r0 does
+
+The AMD RAID User Guide has a RAIDABLE "transformed later to RAID0 or
+RAID1"; rcadm -T -r0 -a 1 -d 0 1 under rcraid 9.3.3-00302 records it as
+it records a RAID0 getting disks: the RAIDABLE (0x1bfb, 1 x 1) NORMAL,
+0x22211, protect 0x8000, Flags 0x20010, Link 1, its element flags 0; the
+RAID0 2 x 1 it becomes, 0x12211, its elements 0x30000 (the RAIDABLE's
+extent) and 0x40000, the data at +0x800; the log before each region on
+[0] (I/O 0x400, 0x20 to the region); a "100 %" packet and the final
+RAID0 (in a VM).
+
+md has no step from the RAID1 of one it runs a RAIDABLE as to a RAID0
+of more (Grow.c: "Cannot change number of disks with RAID1->RAID0
+conversion"), so it takes two:
+
+  mdadm --grow <RAIDABLE> --level=0       md raid0 of one (raid0.c
+                                          raid0_takeover_raid1), the data
+                                          where they are; nothing for AMD
+                                          to record - a RAIDABLE again
+                                          when assembled
+  mdadm --grow <RAIDABLE> --raid-devices=N  the RAID0 + disks path
+                                          (amd_reshape_disks): md raid4
+                                          without its parity, data_offset
+                                          moving 0x4800 down as AMD moves
+                                          the data, held behind the log
+
+reshape_super_amd() routes a RAIDABLE md runs as a RAID0 (sysfs level)
+there, and refuses both at once before anything changes: Grow.c would
+refuse only after the migration is queued.  amd_disks_shape() and
+amd_grow_shape() take a RAIDABLE source (amd_ld_raid0_source),
+amd_disks_ld() makes the LD a RAID10N N x 1, the RAIDABLE's element left
+unmarked as rcraid leaves it.
+
+Both ways midway: rcraid goes on with one md left and md with one rcraid
+left (power cut in a VM), the data the same.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 211 +++++++++++++++++++++++++++++++++++++++-------------
+ 1 file changed, 161 insertions(+), 50 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 30bee171..49d4586c 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -1345,6 +1345,17 @@ static int amd_ld_raid0(const struct amd_ld *ld)
+ 	       __le32_to_cpu(ld->second_count) == 1;
+ }
+ 
++/*
++ * A RAID0, or a RAIDABLE: what rcadm -T -r0 makes a RAID0 of more disks
++ * (the RAIDABLE as the RAID0 of its one disk: rcraid 9.3.3-00302,
++ * dumps/2026-11-23-q26r0).
++ */
++static int amd_ld_raid0_source(const struct amd_ld *ld)
++{
++	return amd_ld_raid0(ld) ||
++	       __le32_to_cpu(ld->device_type) == AMD_LDT_RAIDABLE;
++}
++
+ /*
+  * A migration of LD @ld into @t that takes the data of an earlier one, at
+  * AllocatedSpace + 0x800, back up to + 0x5000: another chunk for them
+@@ -1357,16 +1368,18 @@ static int amd_data_up(const struct amd_ld *ld, const struct amd_ld *t)
+ }
+ 
+ /*
+- * RAID5 or RAID1 of two @ld getting data disks as RAID5 @t, or RAID0 as
+- * RAID0, the chunk the same (amd_grow_shape checked ID and chunk), as rcadm
+- * -T -r5 and -r0 record it (q8m-e2mid: RAID5 3 -> 4; q8m-e3bmid: RAID1 ->
+- * RAID5 3; q8m-e1mid: RAID0 2 -> 3): each element of @ld on its disk as the
+- * same element of @t, at the same extent start, its data moving from
+- * +0x5000 down to +0x800 - or staying there, a migration that moved them
+- * once already (q8m-e1cmid: RAID0 3 -> 4) -; the new elements on other
+- * disks, their data at +0x800 too; the capacity no less.  md reshapes that,
+- * moving data_offset as AMD moves the data (md runs a RAID0 as a RAID4
+- * without its parity, as for its own RAID0s).  And another chunk
++ * RAID5 or RAID1 of two @ld getting data disks as RAID5 @t, or RAID0 or
++ * RAIDABLE as RAID0, the chunk the same (amd_grow_shape checked ID and
++ * chunk), as rcadm -T -r5 and -r0 record it (q8m-e2mid: RAID5 3 -> 4;
++ * q8m-e3bmid: RAID1 -> RAID5 3; q8m-e1mid: RAID0 2 -> 3;
++ * dumps/2026-11-23-q26r0: RAIDABLE -> RAID0 2): each element of @ld on its
++ * disk as the same element of @t, at the same extent start, its data
++ * moving from +0x5000 down to +0x800 - or staying there, a migration that
++ * moved them once already (q8m-e1cmid: RAID0 3 -> 4) -; the new elements on
++ * other disks, their data at +0x800 too; the capacity no less.  md reshapes
++ * that, moving data_offset as AMD moves the data (md runs a RAID0 - and a
++ * RAIDABLE, taken over as the RAID0 of one - as a RAID4 without its
++ * parity, as for its own RAID0s).  And another chunk
+  * (CacheTagSize), as mdadm records it (AMD_TFLAGS_DISKS): a RAID5, with
+  * more disks or not, or a RAID10 of the same shape, its data from +0x5000 -
+  * or, those of an earlier migration at +0x800, on the same disks back up
+@@ -1401,7 +1414,7 @@ static int amd_disks_shape(const struct amd_ld *ld, const struct amd_ld *t)
+ 			return 0;
+ 		}
+ 	} else {
+-		if (amd_ld_raid0(ld) != amd_ld_raid0(t) || nt <= n ||
++		if (amd_ld_raid0_source(ld) != amd_ld_raid0(t) || nt <= n ||
+ 		    to != AMD_MIB)
+ 			return 0;
+ 		if (!amd_ld_raid0(t) &&
+@@ -1409,11 +1422,14 @@ static int amd_disks_shape(const struct amd_ld *ld, const struct amd_ld *t)
+ 		     __le32_to_cpu(t->first_count) != 1 ||
+ 		     t->first_count != ld->first_count))
+ 			return 0;
+-		/* RAID5, RAID1 of two (1 x 2), RAID0 (N x 1) */
++		/* RAID5, RAID1 of two (1 x 2), RAID0 (N x 1), RAIDABLE */
+ 		if (!(type == AMD_LDT_RAID50 && n >= 3) &&
+ 		    !(type == AMD_LDT_RAID10N && n == 2 &&
+ 		      __le32_to_cpu(ld->first_count) == 1) &&
+-		    !amd_ld_raid0(ld))
++		    !amd_ld_raid0_source(ld))
++			return 0;
++		/* a RAIDABLE: its data at +0x5000, no migration moved them */
++		if (type == AMD_LDT_RAIDABLE && (n != 1 || gap != AMD_SERVICE))
+ 			return 0;
+ 	}
+ 	for (i = 0; i < nt; i++) {
+@@ -1437,9 +1453,9 @@ static int amd_disks_shape(const struct amd_ld *ld, const struct amd_ld *t)
+  * capacity (q8m-e3dpost); AMD_GROW_MIRRORS - a RAID0 of N disks becoming the
+  * RAID10 N x 2 of its capacity, its element i as [i][0] and [i][1] a new
+  * mirror as large (q8m-e3amid); AMD_GROW_RESHAPE - more data disks, a RAID1
+- * of two becoming a RAID5, or another chunk (amd_disks_shape).  0: none
+- * (RAIDABLE -> RAID1 is amd_grow_link's, md runs it with the RAIDABLE's
+- * shape).
++ * of two becoming a RAID5, a RAIDABLE a RAID0, or another chunk
++ * (amd_disks_shape).  0: none (RAIDABLE -> RAID1 is amd_grow_link's, md
++ * runs it with the RAIDABLE's shape).
+  */
+ static int amd_grow_shape(const struct amd_ld *ld, const struct amd_ld *t)
+ {
+@@ -1452,7 +1468,7 @@ static int amd_grow_shape(const struct amd_ld *ld, const struct amd_ld *t)
+ 	if (t->cache_tag_size != ld->cache_tag_size)
+ 		return amd_disks_shape(ld, t);
+ 	/* a RAID0 gets data disks as columns (First), the others as Second */
+-	if (amd_ld_raid0(ld) && amd_ld_raid0(t) &&
++	if (amd_ld_raid0_source(ld) && amd_ld_raid0(t) &&
+ 	    t->first_count != ld->first_count)
+ 		return amd_disks_shape(ld, t);
+ 	if (t->first_count != ld->first_count)
+@@ -12895,10 +12911,11 @@ static struct amd_ld *amd_mirrors_ld(struct amd_super *super,
+ 
+ /*
+  * The RAID5 of @n disks a RAID5, or a RAID1 of two, @v becomes, as rcadm -T
+- * -r5 records it (q8m-e2mid, q8m-e3bmid) - or the RAID0 of @n a RAID0
+- * becomes, as -T -r0 (q8m-e1mid): its members where they are, the new ones
+- * on spares of the container laid out as they are (amd_free_spare),
+- * distinct disks; the data of each at AllocatedSpace + 0x800 - they move
++ * -r5 records it (q8m-e2mid, q8m-e3bmid) - or the RAID0 of @n a RAID0 or
++ * a RAIDABLE becomes, as -T -r0 (q8m-e1mid; dumps/2026-11-23-q26r0): its
++ * members where they are, the new ones on spares of the container laid
++ * out as they are (amd_free_spare), distinct disks; the data of each at
++ * AllocatedSpace + 0x800 - they move
+  * down, or stay there (q8m-e1cmid) -, every element as large as the
+  * members (md keeps their size: the capacity grows by them).  A RAID0
+  * has the flags of its elements as the AMD driver leaves them
+@@ -12913,13 +12930,15 @@ static struct amd_ld *amd_disks_ld(struct amd_super *super, struct amd_vol *v,
+ 	unsigned int room = amd_ld_size(v->ld) +
+ 			    sizeof(struct amd_element) * (n - v->nel);
+ 	struct amd_ld *t = xmalloc(room);
+-	int raid0 = v->level == 0, i;
++	int raid0 = amd_ld_raid0_source(v->ld), i;
+ 	int in_place = amd_data_gap(&v->el[0], AMD_MIB);
+ 	int up = in_place && n == v->nel && chunk != (int)v->chunk_sectors * 512;
+ 	struct amd_element *tel;
+ 
+ 	*size = amd_ld_shell(v->ld, n, t, room);
+ 	if (raid0) {
++		/* a RAIDABLE's too, its one element the first */
++		t->device_type = __cpu_to_le32(AMD_LDT_RAID10N);
+ 		t->first_count = __cpu_to_le32(n);
+ 	} else if (v->level != 10) {
+ 		t->device_type = __cpu_to_le32(AMD_LDT_RAID50);
+@@ -13212,22 +13231,45 @@ static int amd_md_clean(struct supertype *st)
+ 	       str_is_none(buf);
+ }
+ 
++/*
++ * md runs the volume of @st as a RAID0 - a RAIDABLE it took over from the
++ * RAID1 of one (raid0.c raid0_takeover_raid1) -, of a *chunk in bytes.
++ */
++static int amd_md_raid0(struct supertype *st, int *chunk)
++{
++	struct mdinfo md = { 0 };
++	char buf[SYSFS_MAX_BUF_SIZE];
++	unsigned long long n;
++
++	snprintf(md.sys_name, sizeof(md.sys_name), "%s", st->devnm);
++	if (sysfs_get_str(&md, NULL, "level", buf, sizeof(buf)) <= 0 ||
++	    strncmp(buf, "raid0", 5) != 0 ||
++	    sysfs_get_ll(&md, NULL, "chunk_size", &n) != 0)
++		return 0;
++	*chunk = n;
++	return 1;
++}
++
+ /*
+  * mdadm --grow <RAID5> --raid-devices=N, or <RAID1 of two> --level=5
+  * --layout=right-asymmetric --raid-devices=N: more data disks, as rcadm -T
+  * -r5 records it (amd_disks_ld) - and <RAID0> --raid-devices=N, as -T -r0:
+  * md takes it over as a RAID4 without its parity (Grow.c); mdmon, which
+  * does not run for a container of RAID0s, starts as for a RAID0 made a
+- * RAID10 (amd_reshape_mirrors).  md reshapes it, moving data_offset as AMD
+- * moves the data (container_content gives the new offsets for Grow.c,
+- * set_metadata_data_offset), held behind the transform log, which goes
+- * before each region as the AMD driver writes it (manage_reshape_amd):
+- * either goes on with it from the mark.  mdadm --grow <RAID5 or RAID10>
+- * --chunk=K, with --raid-devices=N or not for the RAID5: another chunk,
+- * which AMD itself never makes, recorded as its driver carries it out
+- * (AMD_TFLAGS_DISKS) - the same LD, the new CacheTagSize, the data moving
+- * down as with more disks; a chunk the menu has (64, 128, 256 KiB) that
+- * divides the members (raid5.c raid5_size, raid10.c raid10_check_reshape).
++ * RAID10 (amd_reshape_mirrors).  The same for a RAIDABLE md runs as the
++ * RAID0 of its disk (--level=0 first): rcadm -T -r0 makes it the RAID0 of
++ * that disk and the new ones, its data moving as a RAID0's (rcraid
++ * 9.3.3-00302, dumps/2026-11-23-q26r0).  md reshapes it, moving
++ * data_offset as AMD moves the data (container_content gives the new
++ * offsets for Grow.c, set_metadata_data_offset), held behind the transform
++ * log, which goes before each region as the AMD driver writes it
++ * (manage_reshape_amd): either goes on with it from the mark.  mdadm
++ * --grow <RAID5 or RAID10> --chunk=K, with --raid-devices=N or not for the
++ * RAID5: another chunk, which AMD itself never makes, recorded as its
++ * driver carries it out (AMD_TFLAGS_DISKS) - the same LD, the new
++ * CacheTagSize, the data moving down as with more disks; a chunk the menu
++ * has (64, 128, 256 KiB) that divides the members (raid5.c raid5_size,
++ * raid10.c raid10_check_reshape).
+  * As the AMD driver checks (rcblob RC_TransformCheck,
+  * RC_CreateTransformRaidArray): the whole volume, no other transform, the
+  * chunk of a RAID0 or a RAID1 the same - and, as rcadm, RAID5's layout;
+@@ -13254,14 +13296,14 @@ static int amd_reshape_disks(struct supertype *st, int vol,
+ 	struct amd_super *super = st->sb;
+ 	struct amd_vol *v = &super->vol[vol];
+ 	int delta = shape->delta_disks == UnSet ? 0 : shape->delta_disks;
+-	int n, chunk = v->chunk_sectors * 512;
+-	int new_chunk = shape->chunk ? shape->chunk : chunk;
+ 	int in_place = amd_data_gap(&v->el[0], AMD_MIB);
++	int raid0, n, chunk, new_chunk, md_chunk;
+ 	unsigned int size;
+ 	struct amd_ld *t;
+ 	int i, fd;
+ 
+-	if (v->level == 0)
++	/* a RAIDABLE here: md runs it as a RAID0 of one (reshape_super_amd) */
++	if (v->level == 0 || v->single)
+ 		amd_grow_mdmon(st);
+ 	if (v->level == 0 && v->grow == AMD_GROW_RESHAPE && st->update_tail &&
+ 	    !amd_tlog_scan(super, v, v->link, AMD_TRANSFORM_NORMAL, 1)) {
+@@ -13274,13 +13316,23 @@ static int amd_reshape_disks(struct supertype *st, int vol,
+ 			pr_err("%s: the migration recorded for it had not begun: dropped\n",
+ 			       shape->dev);
+ 	}
++	raid0 = v->level == 0 || v->single;
++	/* a RAIDABLE has no chunk but the CacheTagSize the RAID0 keeps */
++	chunk = (v->single ? amd_chunk_sectors(v->ld) : v->chunk_sectors) * 512;
++	new_chunk = shape->chunk ? shape->chunk : chunk;
+ 	n = v->raid_disks + delta;
+-	if (v->level == 0 && shape->layout != UnSet && shape->layout != 0) {
++	if (raid0 && shape->layout != UnSet && shape->layout != 0) {
+ 		pr_err("%s: AMD keeps a RAID0 a RAID0: no layout\n", shape->dev);
+ 		return 1;
+ 	}
+-	if (v->level == 1 && (v->raid_disks != 2 ||
+-			      shape->layout != ALGORITHM_RIGHT_ASYMMETRIC)) {
++	if (v->single && (!amd_md_raid0(st, &md_chunk) || md_chunk != chunk)) {
++		pr_err("%s: md runs the RAIDABLE with another chunk than AMD's, %d KiB\n",
++		       shape->dev, chunk / 1024);
++		return 1;
++	}
++	if (v->level == 1 && !raid0 &&
++	    (v->raid_disks != 2 ||
++	     shape->layout != ALGORITHM_RIGHT_ASYMMETRIC)) {
+ 		pr_err("%s: AMD makes a RAID5 of a RAID1 of two disks, with its layout: --level=5 --layout=right-asymmetric --raid-devices=N\n",
+ 		       shape->dev);
+ 		return 1;
+@@ -13290,7 +13342,7 @@ static int amd_reshape_disks(struct supertype *st, int vol,
+ 		       shape->dev);
+ 		return 1;
+ 	}
+-	if (v->level != 0 && shape->layout != UnSet &&
++	if (!raid0 && shape->layout != UnSet &&
+ 	    shape->layout != v->layout &&
+ 	    !(v->level == 1 && shape->layout == ALGORITHM_RIGHT_ASYMMETRIC)) {
+ 		pr_err("%s: AMD %s is %s only\n", shape->dev,
+@@ -13299,9 +13351,9 @@ static int amd_reshape_disks(struct supertype *st, int vol,
+ 		return 1;
+ 	}
+ 	/* md's RAID1 has no chunk: Grow.c makes it a RAID5 of 64 KiB unless told */
+-	if ((v->level == 0 || v->level == 1) &&
++	if ((raid0 || v->level == 1) &&
+ 	    (new_chunk != chunk ||
+-	     (!shape->chunk && v->level == 1 && chunk != 64 * 1024))) {
++	     (!shape->chunk && !raid0 && chunk != 64 * 1024))) {
+ 		pr_err("%s: AMD keeps the chunk as it is, %d KiB (--chunk=%dK)\n",
+ 		       shape->dev, chunk / 1024, chunk / 1024);
+ 		return 1;
+@@ -13327,7 +13379,7 @@ static int amd_reshape_disks(struct supertype *st, int vol,
+ 		       shape->dev);
+ 		return 1;
+ 	}
+-	if (v->level != 0 && !v->managed) {
++	if (!raid0 && !v->managed) {
+ 		pr_err("%s: md runs this AMD volume read-only, mdmon keeps no state of it: it cannot be grown\n",
+ 		       shape->dev);
+ 		return 1;
+@@ -13383,7 +13435,7 @@ static int amd_reshape_disks(struct supertype *st, int vol,
+ 			return 1;
+ 		}
+ 	/* a RAID0 has nothing to resync */
+-	if (v->level != 0 && !amd_md_clean(st)) {
++	if (!raid0 && !amd_md_clean(st)) {
+ 		pr_err("%s: md is to resync it first\n", shape->dev);
+ 		return 1;
+ 	}
+@@ -13461,12 +13513,68 @@ static int amd_reshape_disks(struct supertype *st, int vol,
+ 	return 0;
+ }
+ 
++/*
++ * mdadm --grow <RAIDABLE> --level=0, then --raid-devices=N: the RAID0 rcadm
++ * -T -r0 makes of a RAIDABLE and N - 1 disks ("AMD RAID User Guide" 2.2:
++ * "transformed later to RAID0 or RAID1").  md has no step from the RAID1
++ * of one it runs a RAIDABLE as to a RAID0 of more (Grow.c: "Cannot change
++ * number of disks with RAID1->RAID0 conversion"), so it takes two: md
++ * takes the RAID1 of one over as the RAID0 of one (raid0.c
++ * raid0_takeover_raid1: a 64 KiB chunk, the data where they are) - nothing
++ * for AMD to record, assembled again it is the RAIDABLE -, then that gets
++ * disks as any RAID0 (amd_reshape_disks).  Asked both at once, mdadm says
++ * so before anything changes: Grow.c would refuse only after the
++ * migration is recorded.
++ */
++static int amd_reshape_raidable(struct supertype *st, int vol,
++				struct shape *shape, struct context *c)
++{
++	struct amd_super *super = st->sb;
++	struct amd_vol *v = &super->vol[vol];
++	int chunk;
++
++	if (amd_md_raid0(st, &chunk)) {
++		if (shape->delta_disks != UnSet && shape->delta_disks > 0 &&
++		    (shape->level == UnSet || shape->level == 0))
++			return amd_reshape_disks(st, vol, shape, c);
++		pr_err("%s: md runs the RAIDABLE as a RAID0 of one: AMD makes it a RAID0 of more disks (--raid-devices=N); assembled again, it is the RAIDABLE\n",
++		       shape->dev);
++		return 1;
++	}
++	if (shape->delta_disks != UnSet && shape->delta_disks != 0) {
++		pr_err("%s: md takes the RAIDABLE over as a RAID0 of one first: mdadm --grow %s --level=0, then --raid-devices=%d\n",
++		       shape->dev, shape->dev,
++		       shape->raiddisks + shape->delta_disks);
++		return 1;
++	}
++	if (shape->layout != UnSet || shape->chunk) {
++		pr_err("%s: AMD makes a RAIDABLE a RAID0 with its chunk, no layout\n",
++		       shape->dev);
++		return 1;
++	}
++	if (!v->managed) {
++		pr_err("%s: the RAIDABLE volume is not in normal state: it cannot be made a RAID0 now\n",
++		       shape->dev);
++		return 1;
++	}
++	if (amd_chunk_sectors(v->ld) != 128 || v->component_size % 128) {
++		pr_err("%s: md takes it over with a 64 KiB chunk, the RAIDABLE has another\n",
++		       shape->dev);
++		return 1;
++	}
++	if (c->verbose >= 0)
++		pr_err("%s: md runs it as a RAID0 of one; to AMD it is the RAIDABLE until it gets disks (--raid-devices=N: rcadm -T -r0), and so when assembled again\n",
++		       shape->dev);
++	return 0;
++}
++
+ /*
+  * mdadm --grow on a volume: the migrations AMD makes that md runs as they
+  * are - more capacity (--size), a RAIDABLE made a RAID1 (--raid-devices=2),
+  * a RAID0 a RAID10 (--level=10) - and more disks for a RAID5 or a RAID1 of
+- * two, which md reshapes as AMD moves the data (amd_reshape_disks), and
+- * another chunk for a RAID5 or a RAID10, moved as AMD would move it.  For
++ * two and a RAIDABLE made a RAID0 (amd_reshape_raidable), which md
++ * reshapes as AMD moves the data (amd_reshape_disks), and another chunk
++ * for a RAID5 or a RAID10, moved as AMD would move it.  For
+  * any other change AMD has none, or md would restripe its own way: no AMD
+  * software could read the volume meanwhile.
+  * The RAIDABLE: md raid1 needs no restriping, Grow.c only gives the array a
+@@ -13487,7 +13595,7 @@ static int reshape_super_amd(struct supertype *st, struct shape *shape,
+ 	struct amd_element el;
+ 	struct amd_disk *d;
+ 	struct amd_vol *v;
+-	int vol, recorded;
++	int vol, recorded, md_chunk;
+ 
+ 	vol = amd_devnm_volume(st->sb, st->devnm);
+ 	if (vol < 0) {
+@@ -13505,6 +13613,8 @@ static int reshape_super_amd(struct supertype *st, struct shape *shape,
+ 		return amd_reshape_disks(st, vol, shape, c);
+ 	if (shape->level == 10)
+ 		return amd_reshape_mirrors(st, vol, shape, c);
++	if (v->single && (shape->level == 0 || amd_md_raid0(st, &md_chunk)))
++		return amd_reshape_raidable(st, vol, shape, c);
+ 	if (shape->level == 0 && v->level != 0)
+ 		return amd_reshape_raid0(st, vol, shape, c);
+ 	if (shape->delta_disks != UnSet && shape->delta_disks > 0 &&
+@@ -14504,14 +14614,15 @@ static int amd_migration_fits(struct amd_super *super, struct amd_vol *v,
+  * as the AMD driver writes the start before it copies (rcblob
+  * RC_StartTransform): the log, then the two LDs.  A RAID0's elements the
+  * RAID10 or the RAID0 of more disks keeps are marked so in it
+- * (AMD_ELEMENT_MATCHED).  For a RAID0 md is to take over as a RAID10,
++ * (AMD_ELEMENT_MATCHED) - not a RAIDABLE's, rcraid 9.3.3-00302 leaves it 0
++ * (dumps/2026-11-23-q26r0).  For a RAID0 md is to take over as a RAID10,
+  * managemon then gives it the spares (amd_activate_mirrors).
+  * Its cancel - Grow.c could not set md to the new size - drops the LD it was
+  * to make, as the AMD driver drops a migration the user cancels (rcblob
+  * RC_RemoveTransformUpdateDriver; amd_set_disk for a RAIDABLE's): the
+  * volume as it was, LastOperation NORMAL, FAILED.  So does the cancel of a
+- * RAID0's migration onto more disks md runs the RAID0 as it was for
+- * (amd_reshape_disks): not one md reshapes, mdmon would have it.
++ * RAID0's (or RAIDABLE's) migration onto more disks md runs the volume as
++ * it was for (amd_reshape_disks): not one md reshapes, mdmon would have it.
+  */
+ static void amd_migrate_update(struct supertype *st,
+ 			       const struct amd_update_migrate *u,
+@@ -14534,7 +14645,7 @@ static void amd_migrate_update(struct supertype *st,
+ 	}
+ 	v = &super->vol[u->vol];
+ 	if (u->cancel && v->grow == AMD_GROW_RESHAPE) {
+-		if (amd_ld_raid0(v->ld) && !amd_vol_array(st, u->vol))
++		if (amd_ld_raid0_source(v->ld) && !amd_vol_array(st, u->vol))
+ 			amd_reshape_dropped(super, u->vol);
+ 		return;
+ 	}
+-- 
+2.47.3
+

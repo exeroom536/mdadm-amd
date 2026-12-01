@@ -1,0 +1,82 @@
+From 3affb258b2f7517543bd3d3c975147e55f58f6b2 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 07:14:19 +0500
+Subject: [PATCH 119/145] super-amd: --add takes a spare of another RAID array,
+ as --monitor moves it
+
+--add refuses a disk with the metadata of another RAID array unless
+--force (Initialize would wipe it; "super-amd: --add takes a blank disk
+the configuration has as a non-RAID one").  mdadm --monitor moves a
+spare of a degraded array's spare group from another array (move_spare:
+--remove there, --add here) and the metadata of that array stays on it:
+a spare of an md RAID1 was refused so, and the AMD volumes of the group
+stayed degraded (in a VM: an 896 MiB spare).
+
+A disk that metadata has as a spare of its array holds no data of it:
+taken, as before that patch.  A member it failed is refused still.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 33 ++++++++++++++++++++++++++++-----
+ 1 file changed, 28 insertions(+), 5 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index e7551f3f..30bee171 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -8224,16 +8224,39 @@ static int amd_foreign_table(int fd, void *buf)
+ 	return table && !amd;
+ }
+ 
++/*
++ * The metadata of another RAID array, @st guessed on @fd, has the disk as a
++ * spare: it holds no data of that array.  mdadm --monitor moves such a disk
++ * here from another array of its spare group (move_spare: --remove there,
++ * --add here), the metadata still on it.  Not a member it failed: that one
++ * has the array's data, as they were.
++ */
++static int amd_raid_spare(struct supertype *st, int fd)
++{
++	struct mdinfo info;
++	int spare;
++
++	if (st->ss->load_super(st, fd, NULL) != 0)
++		return 0;
++	memset(&info, 0, sizeof(info));
++	st->ss->getinfo_super(st, &info, NULL);
++	spare = info.disk.raid_disk < 0 &&
++		!(info.disk.state & (1 << MD_DISK_FAULTY));
++	st->ss->free_super(st);
++	return spare;
++}
++
+ /*
+  * mdadm --add of a disk that is not of this configuration: Initialize zeroes
+  * its first and last 20 MiB.  What mdadm can tell holds data is refused
+  * unless --force, as Create asks before it goes on: a file system or volume
+  * it knows on the whole disk (check_ext2, check_reiser, check_fs_magic -
+  * they say what they found), the metadata of another RAID array (as
+- * check_raid sees it; on a disk with no AMD label), or a member of a volume
+- * of another AMD RAID configuration.  A volume of @super is no reason: its
+- * member comes back (the AMD driver dropped the PD of a disk it ran
+- * without).  @undo ends the refusal: how to take the disk all the same.
++ * check_raid sees it; on a disk with no AMD label) but for a spare of it
++ * (amd_raid_spare), or a member of a volume of another AMD RAID
++ * configuration.  A volume of @super is no reason: its member comes back
++ * (the AMD driver dropped the PD of a disk it ran without).  @undo ends
++ * the refusal: how to take the disk all the same.
+  */
+ static int amd_add_holds_data(struct amd_super *super, int fd, char *subdev,
+ 			      const char *undo)
+@@ -8261,7 +8284,7 @@ static int amd_add_holds_data(struct amd_super *super, int fd, char *subdev,
+ 	if (foreign)
+ 		pr_err("%s is a member of %d volume%s of another AMD RAID configuration: not adding it (%s)\n",
+ 		       subdev, foreign, foreign == 1 ? "" : "s", undo);
+-	if (raid && raid->ss != &super_amd) {
++	if (raid && raid->ss != &super_amd && !amd_raid_spare(raid, fd)) {
+ 		pr_err("%s appears to be part of a raid array (%s metadata): not adding it (%s)\n",
+ 		       subdev, raid->ss->name, undo);
+ 		foreign = 1;
+-- 
+2.47.3
+

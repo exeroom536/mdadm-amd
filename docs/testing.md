@@ -132,6 +132,16 @@ started. No SELinux denials. The tree the script lays out is the same, file for 
 - 1.6.4, kernels 7.3.6 and 6.18.65 LTS: `md-bitmap-ext-dkms` built from its new bases, its `md_mod` loaded; a
   RAID10 of the four disks runs with the md bitmap, `md` check clean; the volumes made earlier assembled, their
   data as written.
+- 1.6.1 and 1.6.4: a RAID0 of two SSDs made a RAID10 by Linux onto two HDDs (global spares), `md` check clean; the
+  BIOS menu shows it Normal, its four disks online, and Windows (driver 9.3.3.218) reads every sector right.
+- 1.6.5 (a build before its last fixes): `--kill-subarray` of a volume with two running volumes after it
+  renumbered them while they ran; a disk freed with `--remove` and `--zero-superblock` left the configuration, the
+  BIOS menu showed it New, Delete Array of its Non-RAID array made it Ready with the same DeviceID, and `--add`
+  made it a global spare again.
+- 1.6.5, kernels 7.3.6 and 6.18.66 LTS (`md_mod` from `md-bitmap-ext-dkms` 1.6.5): the stripe size of a RAID10
+  of two HDDs and two SSDs and of a RAID0 of two HDDs changed 64 <-> 128 KiB while each was being written all
+  over (once on 7.3.6, six times on 6.18.66): every sector as written, `md` check clean; the BIOS menu shows both
+  Normal with 128KB, Windows (driver 9.3.3.218) Healthy, every MiB read right.
 
 ## Emulation
 
@@ -152,6 +162,13 @@ The board's RAIDCoreDxe in QEMU with emulated AMD SATA and NVMe controllers:
 - `mdadm --stop` of a RAID10 midway through its resync while the rebuild of a RAID5 on the same disks waited
   (1.6.4): `mdmon` lives, the RAID5 is rebuilt, `md` check 0 for both (1.6.1 to 1.6.3, the same code: `mdmon`
   crashed with a double free and left the RAID5 write-pending).
+- 1.6.5, the menu: hidden volumes Hidden; spares from `--create -x` Dedicated; disks added without `mdmon` or under
+  `POLICY` Global, a RAID0 made a RAID10 and volumes rebuilt onto them Normal; a replacement Critical midway and
+  Normal at its end, the disk replaced Ready; RAIDABLE → RAID0 Transform midway; RAID10 → RAID0, RAIDABLE → RAID0, a
+  RAID0 of another stripe size (its Cache Tag Size), a Volume grown with `--add` and a re-created volume Normal; a
+  RAID5 assembled with `--force` Critical; a freed disk, or one `mdadm --monitor` gave to an md array, New. The
+  firmware reads all members of a grown Volume, and of two disks with one DeviceID takes the original and shows the
+  copy New.
 
 ## AMD drivers
 
@@ -186,6 +203,13 @@ The board's RAIDCoreDxe in QEMU with emulated AMD SATA and NVMe controllers:
   clean, the data the same. Reading a RAID10 while Windows finished its stripe size change stalled the volume
   with 9.3.3.218, 9.3.3.329 and 9.5 alike (disks slowed down in the VM); after a hard power-off, mdadm went on
   from the mark Windows had written and finished, the data the same.
+- **Windows driver** 9.3.3.218 (in a VM) and 1.6.5: hidden volumes, the scan setting, spares from `-x` and added
+  without `mdmon`, RAID10 → RAID0, volumes renumbered by `--kill-subarray`, zeroed volumes (its check clean), a
+  volume assembled with `--force` (Critical), a re-created volume, a freed disk (New), a disk Windows had recorded
+  non-RAID and mdadm added (Windows rebuilt a RAID1 onto it); finished by Linux: the stripe size of a RAID0,
+  RAIDABLE → RAID0, `--replace --with`, a name, Prefer Read; cut off by a power cut and finished by Windows: a
+  replacement, RAIDABLE → RAID0, a RAID0 stripe size change. The data the same both ways, `md` check clean. Of two
+  disks with one DeviceID, Windows takes the one on the lower port, also a stale copy.
 - **Linux driver** rcraid (9.3.3-00302 and 9.3.2): takes the arrays made by this mdadm with the data intact; on a
   member failing, missing at start and coming back, it and `mdmon` pick the same spares and placements. A RAIDABLE →
   RAID1 migration started by one and interrupted is finished by the other. Interrupted rebuilds and
@@ -205,7 +229,13 @@ The board's RAIDCoreDxe in QEMU with emulated AMD SATA and NVMe controllers:
   1.6.2 have the same code). 1.6.4: an uninitialized RAID10 whose stale member the BIOS menu had taken out of one
   LD copy only, its rebuild cut short midway: after 1.6.4 the driver goes on from the mark and the volume reads
   back as written; after 1.6.1 it took the member for in service and "rebuilt" it from itself, the data past the
-  cut stale.
+  cut stale. 1.6.5: hidden volumes and the scan setting both ways; it reads each mirror from the member mdadm set as
+  preferred; volumes zeroed by `--write-zeroes` Normal, its check clean; RAID10 → RAID0, a Volume grown with
+  `--add`, volumes renumbered by `--kill-subarray` and a volume re-created over its data Normal with the data the
+  same; RAIDABLE → RAID0, the stripe size of a RAID0 of 2 and 3 disks (both directions) and the replacement of a
+  RAID1 member, stopped midway by either side and finished by the other, the data the same; names both ways; the
+  disk write cache set by the label. A volume it was zeroing and left unfinished is initialized by md from its
+  mark, and it then ends it Normal.
 
 ## Metadata only
 
@@ -214,16 +244,21 @@ An ASRock X670E RAID0 of two NVMe drives (our dump) and an ASUS X399 RAID10 (pub
 ## Test suites
 
 - The test suite in [tests/](../tests/README.md), on loop devices with metadata of real disks and of the emulated
-  board: 856 checks, all pass on a VM with the emulated AMD controllers (1.6.4; 850 for 1.6.3, 845 for 1.6.1, 842 for 1.6, 797 for 1.5.1, 791 for 1.5, 639 for 1.4, 586 for 1.3, 573 for 1.2, 545 for
-  1.1; for 1.0: 530 checks, 504 of them also on a plain VM without the controllers).
+  board: 865 checks, all pass on a VM with the emulated AMD controllers (1.6.5; 856 for 1.6.4, 850 for 1.6.3, 845
+  for 1.6.1, 842 for 1.6, 797 for 1.5.1, 791 for 1.5, 639 for 1.4, 586 for 1.3, 573 for 1.2, 545 for 1.1; for 1.0: 530
+  checks, 504 of them also on a plain VM without the controllers). Most new features of 1.6.5 are not in it yet: they
+  were tried with a larger set of stages of the project on the same VM (1122 checks, all pass; on kernel 7.3.4 with
+  the md bitmap module, 1126 before the `mdadm.conf` change).
 - The same suite with mdadm and mdmon built with AddressSanitizer and UBSan: no reports. A fuzzer on the metadata
-  parser: no crashes. (Both for 1.0.)
+  parser: no crashes. (Both for 1.0; for 1.6.5 the project's fuller test set under the sanitizers on a build before
+  its last fixes, and the stages those fixes touch on the release: no reports.)
 - The upstream mdadm test suite: no regressions (1.6 and 1.6.1: 69 pass, 0 fail, 1 skipped on upstream `4cd7d33c`;
   1.5 and 1.1: 67 pass, 0 fail, 1 skipped, the same as upstream `5542bf40` alone; not run again for 1.6.3, whose fix
   is in `super-amd.c` alone; 1.6.4, whose changes to `--grow` and `mdmon` are common code: 69 pass, 0 fail, 1
-  skipped, as for 1.6.1). The upstream CI build matrix; no new compiler warnings on the distributions above and on
-  i686, s390x, powerpc and musl (for 1.0; for 1.1 to 1.6.4 each patch of the series builds with gcc and clang
-  without new warnings).
+  skipped, as for 1.6.1; 1.6.5 on upstream `2a52d0ba`: 69 pass, 0 fail, 1 skipped, and of the 40 long reshape tests
+  the CI leaves out 39 pass, `07changelevelintr` failing now and then as without the patch). The upstream CI build
+  matrix; no new compiler warnings on the distributions above and on i686, s390x, powerpc and musl (for 1.0; for
+  1.1 to 1.6.5 each patch of the series builds with gcc and clang without new warnings).
 
 ## Not tested
 
@@ -232,8 +267,8 @@ started degraded); the md bitmap with the AMD drivers on real hardware; the
 controller check refusing a disk on real hardware; distributions other than the test machine's on real hardware;
 GRUB with shim; root file systems other than ext4 on a volume; booting from a volume on Manjaro, EndeavourOS, Linux
 Mint and the distributions checked by build only; RHEL itself; the md bitmap module under Secure Boot (with the
-DKMS key enrolled) and its rebuild by DKMS on a kernel update outside Arch; RAID0 → RAID10 on real hardware, with
-the Windows driver or the BIOS menu; a RAID1 →
+DKMS key enrolled) and its rebuild by DKMS on a kernel update outside Arch; RAID0 → RAID10 stopped midway and
+finished by Windows on real hardware; a RAID1 →
 RAID5 or a RAID10 stripe size change stopped midway and finished by Windows, and migrations with the Windows
 driver 9.5 or 9.3.3.329, on real hardware (in a VM they were); reading a RAID10 on real disks while Windows
 finishes its stripe size change; two migrations left in one container, and a volume the AMD driver recorded offline taken back,
@@ -248,13 +283,24 @@ a stale member of an uninitialized volume, recorded offline by 1.6.4, with the W
 hardware, and a RAID1 on NVMe in that state with AMD's Linux driver (it does not run NVMe in emulation); the
 workaround of the md raid0 bug (1.6.4) on real hardware, for raid10 → raid0 and the size change of an external
 RAID0 (the same path by the code), and for buffered writes (writeback);
+the changes of 1.6.5 on real hardware, but for deleting a volume from the middle and freeing a disk (hot
+replacement, RAIDABLE → RAID0, RAID10 → RAID0, the stripe size of a RAID0, a Volume grown with `--add`, spares at
+`--create`, `POLICY` and `spare-group` spares, hidden volumes, Prefer Read, `--write-zeroes`, `--assemble --force`,
+re-created volumes, copies of disks, the disk write cache, names) and its RAID10 workaround; a Volume grown with
+`--add`, `POLICY` spares and the disk write cache with the Windows driver; `--replace --with`, `POLICY` and
+`--monitor` spares with AMD's Linux driver (its replacement only of a RAID1 member); NVMe disks with `--replace`
+and copies; booting through an initramfs after the container's UUID changed; the RAID10 workaround on 6.1 and 6.6
+(they lack the kernel fix by their sources), and reads that come as a RAID10 reshape starts (the workaround holds
+writes only);
 other boards and BIOS versions.
 
 ## Not supported
 
-`--grow` other than RAIDABLE → RAID1, growing a RAID1, RAID5 or RAID10 in place, RAID0 → RAID10, more disks for a
-RAID0 or RAID5, RAID1 → RAID5 and the stripe size of a RAID5 or RAID10 (of a volume whose data a migration moved
-already too); more disks and another stripe size at once for such a volume (AMD would move the data in place,
+`--grow` other than RAIDABLE → RAID1 or RAID0, growing a RAID1, RAID5 or RAID10 in place, RAID0 → RAID10 and back,
+more disks for a RAID0 or RAID5, RAID1 → RAID5, the stripe size of a RAID0, RAID5 or RAID10 (of a volume whose data
+a migration moved already too) and one more member at the end of a Volume (`--add`); `--replace` of a member of a
+RAID0, Volume or RAIDABLE, or of a degraded volume or one in a migration; more disks and another stripe size at
+once for a volume whose data a migration moved already (AMD would move the data in place,
 in regions md cannot keep to); RAID6, RAID50 and distributed spares (no AMD platform we know of enables them; such volumes are not
 assembled); 4Kn disks (AMD has no format for them); creating a volume with `missing` disks (refused, as for IMSM);
 a second AMD RAID disk set in one system (all RAID disks of a system share one configuration).

@@ -1,8 +1,8 @@
-From 6c89fe2db3784dd09364f53f5d83e7c7555bff9b Mon Sep 17 00:00:00 2001
+From 6d73ab98c60a0e0661f06cdb129c1713b304ca35 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:52 +0500
-Subject: [PATCH 24/62] Assemble: look at every slotless device for the newest
- superblock
+Subject: [PATCH 024/145] Assemble: look at every slotless device for the
+ newest superblock
 
 Assemble() bases the array on the superblock of the newest device and
 looks for it only at the even entries of best[]: the odd ones are the

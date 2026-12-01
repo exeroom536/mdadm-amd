@@ -1,0 +1,119 @@
+From f3f8939161d833ad54f6d4e6404658fc4d1ad6bc Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 18:13:24 +0500
+Subject: [PATCH 077/145] super-amd: a disk back after the AMD driver lost it
+ is a RAIDCore disk again
+
+The AMD driver gives the PD of a disk whose label it cannot read no
+type (0) and OFFLINE (rcblob 9.3.3 RC_ReadMetaData): so the Windows
+driver records a disk pulled while it runs.  Once the disk is back,
+rcraid.sys 9.3.3.218 and rcraid 9.3.3-00302 alike make its PD a
+RAIDCore disk again, ONLINE, with the low 16 bits of Features and the
+SpareInfo of its label.
+
+mdadm took such a disk back into its volumes but left the PD as it was,
+in every configuration mdmon wrote, and took it for no RAID disk: a
+global spare pulled and back was never rebuilt onto.  Give the PD of a
+disk here with a label of the container its type back as the container
+is loaded or the disk joins it, and have mdmon write that once all
+disks are here, as the configuration it writes at start.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 45 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 45 insertions(+)
+
+diff --git a/super-amd.c b/super-amd.c
+index 31dca44b..f8281bcd 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -77,6 +77,7 @@
+ #define AMD_DST_LD		0x25bd
+ 
+ /* RC_DeviceType of a PD record */
++#define AMD_DEV_UNKNOWN		0
+ #define AMD_DEV_RAIDCORE_DISK	0x1200
+ #define AMD_DEV_RAIDCORE_CORE	0x1201
+ #define AMD_DEV_LEGACY		0x1203
+@@ -698,6 +699,7 @@ struct amd_super {
+ 	unsigned int said;	/* AMD_SAID_CONFIG: its write failed, in the kernel log */
+ 	int legacy_checked;	/* mdmon: start-up writes decided (amd_sync_metadata) */
+ 	int foreign;		/* the live packet is from a disk last online elsewhere */
++	int retyped;		/* amd_retype_pds gave PDs their type back: to write */
+ 	/* ... taken over (amd_take_over): that packet's generation and checksum */
+ 	__u64 taken_gen;
+ 	__u64 taken_sum;
+@@ -3010,6 +3012,42 @@ static void amd_find_taken(struct amd_super *super)
+ 	}
+ }
+ 
++/*
++ * The AMD driver reads the label of each disk as it starts: a disk with
++ * one is a RAIDCore disk, ONLINE, with Features (the low 16 bits) and
++ * SpareInfo from the label; one it cannot read is of no type (0) and
++ * OFFLINE (rcblob 9.3.3 RC_ReadMetaData @00138650).  So the Windows
++ * driver records a disk pulled while it runs, and once that disk is back
++ * it gets its record from the label again - from rcraid.sys 9.3.3.218 and
++ * rcraid 9.3.3-00302 alike, byte for byte as here.  Without this the disk
++ * would stay no RAID disk to us (not rebuilt onto, no volume put on it),
++ * in each configuration mdmon writes too.  ONLINE is amd_pd_states'.
++ * Returns how many PDs changed.
++ */
++static int amd_retype_pds(struct amd_super *super)
++{
++	int i, n = 0;
++
++	for (i = 0; i < super->npd; i++) {
++		struct amd_pd *pd = super->pd[i];
++		struct amd_disk *d = amd_find_disk(super,
++						   __le64_to_cpu(pd->id.id));
++		__u32 f = __le32_to_cpu(pd->features);
++
++		if (__le32_to_cpu(pd->device_type) != AMD_DEV_UNKNOWN ||
++		    !d || d->fd < 0 || d->removed)
++			continue;
++		pd->device_type = __cpu_to_le32(AMD_DEV_RAIDCORE_DISK);
++		pd->features = __cpu_to_le32((f & ~0xffffU) |
++					     (d->features & 0xffff));
++		pd->spare_info = __cpu_to_le32(d->label_spare);
++		dprintf("PD of disk %016llx: a RAIDCore disk again\n",
++			(unsigned long long)d->device_id);
++		n++;
++	}
++	return n;
++}
++
+ /*
+  * The disks md holds in the container @sra (GET_DEVS), each read as
+  * amd_load_disk does, with descriptors, writable if they can be - mdmon
+@@ -3047,6 +3085,7 @@ static struct amd_super *amd_load_md(struct mdinfo *sra)
+ 			amd_ring_came(d->fd, d->device_id, d->packet_lba,
+ 				      d->packet_size, &d->came);
+ 	amd_take_back(super);
++	super->retyped = amd_retype_pds(super);
+ 	return super;
+ }
+ 
+@@ -9327,6 +9366,7 @@ static void amd_attach_update(struct supertype *st,
+ 		(unsigned long long)u->id, u->major, u->minor);
+ 	/* the last of the members a volume left with (amd_load_md does the same) */
+ 	amd_take_back(super);
++	super->retyped |= amd_retype_pds(super);
+ 	/* it may be the spare, or the target of a rebuild, a volume waits for */
+ 	for (a = st->arrays; a; a = a->next)
+ 		a->check_degraded = 1;
+@@ -14444,6 +14484,11 @@ static void amd_sync_metadata(struct supertype *st)
+ 		if (super->foreign)
+ 			super->config_dirty = 1;
+ 	}
++	/* a disk the AMD driver had of no type is back (amd_retype_pds) */
++	if (super->retyped && super->legacy_checked) {
++		super->retyped = 0;
++		super->config_dirty = 1;
++	}
+ 	amd_flush_config(st);
+ 	amd_sync_ended_logs(super);
+ 	again = amd_sync_rebuilds(super);
+-- 
+2.47.3
+

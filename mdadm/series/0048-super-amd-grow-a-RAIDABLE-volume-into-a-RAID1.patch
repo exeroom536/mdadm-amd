@@ -1,7 +1,7 @@
-From 6883522726315eb0baff49b0ceac8c96a0f258cf Mon Sep 17 00:00:00 2001
+From fb8b5ab92e981880b8c26e69218e1379113aa667 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:54:00 +0500
-Subject: [PATCH 48/62] super-amd: grow a RAIDABLE volume into a RAID1
+Subject: [PATCH 048/145] super-amd: grow a RAIDABLE volume into a RAID1
 
 RAIDABLE is a volume of one disk kept for a future mirror; the AMD
 driver makes it a RAID1 by a migration.  With subarray_raid_disks:

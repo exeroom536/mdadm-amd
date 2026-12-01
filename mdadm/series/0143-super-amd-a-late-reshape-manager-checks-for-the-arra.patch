@@ -1,0 +1,77 @@
+From 5c9fe148cbcf71b1c457ab4dc7173bf3577ed55d Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 03:02:54 +0500
+Subject: [PATCH 143/145] super-amd: a late reshape manager checks for the
+ array before the log
+
+manage_reshape_amd() checks that the members it was given are still in
+the array after md has moved a region ("super-amd: a late reshape
+manager leaves an array assembled again alone").  The next region starts
+with flushes, though, which may take long, or the manager be stopped in
+them: of the disks (amd_reshape_flush(), fsync of each), then of the
+transform log it writes (amd_tlog_write()), and of the log of the data
+of a stripe written over its own old place.  The volume stopped and
+assembled again meanwhile under its name, the late manager wrote its
+transform log on the disks of the array assembled again, and the window
+and sync_max of md, before it saw that the array was not its own (a test
+in a VM, AMD, its first fsync held 10 s by strace: 3 of 3 so, the log 0
+-> 0x7e00 and sync_max 10752 -> 21504 above where the array's own
+manager has them; held in the fsync of the log, the window and
+sync_max).  A log past where md has moved, or md let past the log, and
+the AMD driver copies a region again from where its data were after a
+power cut.
+
+Check for the members after each of those flushes: before the log,
+before the window, before sync_max - in both directions of the reshape
+(amd_reshape_up() too).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 9664dc57..390bdd42 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -14777,8 +14777,11 @@ static int amd_reshape_up(struct supertype *st, struct mdinfo *sra,
+ 	 */
+ 	while (ok && mark > 0) {
+ 		next = (min(mark, cap) - 1) / protect * protect;
++		/* the array gone meanwhile: as manage_reshape_amd */
+ 		ok = amd_reshape_flush(st, v) == 0 &&
++		     sysfs_members_still_in(members) &&
+ 		     amd_reshape_log(st, sra, v, mark) == 0 &&
++		     sysfs_members_still_in(members) &&
+ 		     sysfs_set_num(sra, NULL, "suspend_lo", next) == 0 &&
+ 		     sysfs_set_num(sra, NULL, "suspend_hi", mark) == 0 &&
+ 		     sysfs_set_num(sra, NULL, "sync_max",
+@@ -14903,8 +14906,16 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
+ 			v->region.size = held - v->region.start;
+ 			v->region.step = min(v->region.step, v->region.size);
+ 		}
++		/*
++		 * The flushes - of the disks, of the log (amd_tlog_write) -
++		 * may take long, or the manager be stopped in them: the array
++		 * gone meanwhile, maybe assembled again, the log on its disks
++		 * and md's limits are another manager's (as below).
++		 */
+ 		ok = amd_reshape_flush(st, v) == 0 &&
+-		     amd_reshape_log(st, sra, v, mark) == 0;
++		     sysfs_members_still_in(reshape->members) &&
++		     amd_reshape_log(st, sra, v, mark) == 0 &&
++		     sysfs_members_still_in(reshape->members);
+ 		if (!ok)
+ 			break;
+ 		/*
+@@ -14934,6 +14945,7 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
+ 		 * log and md's limits here are another manager's.
+ 		 */
+ 		ok = ok &&
++		     sysfs_members_still_in(reshape->members) &&
+ 		     sysfs_set_num(sra, NULL, "sync_max", next / unit) == 0 &&
+ 		     amd_reshape_wait(sra, fd, next / unit, unit == 1) == 0 &&
+ 		     sysfs_members_still_in(reshape->members);
+-- 
+2.47.3
+

@@ -1,0 +1,188 @@
+From 245a3864baeb5b82ba86c0f6ea87b3acf32b26db Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 04:21:58 +0500
+Subject: [PATCH 104/145] super-amd: go on with a volume the AMD driver was
+ zeroing
+
+rcadm -C -z has the AMD driver zero a new volume (CREATE_ZERO 0x535B),
+the volume hidden from the OS meanwhile (Attribute 0x200).  Left
+unfinished (a power loss, the driver unloaded), the transform stays in
+the configuration with TransformState 0, the progress only in the
+transform log; rcraid 9.3.3 goes on from the log's mark (rcblob
+RC_InitTransformStruct; stand: data below the mark untouched).
+
+mdadm took such a volume for one with no transform at all: a RAID1 or
+a RAID0 (TransformState 0) ran read-write, and the AMD driver would
+zero what Linux wrote as it went on; a RAID5 (TransformState STARTED in
+the packet of its progress) was read-only.
+
+Now md initializes a RAID1, RAID10 or RAID5 left so from the log's mark,
+as an initialization (zeroes are in sync), and mdmon records it one
+(CREATE_REDUNDANCY, no longer hidden) before md may write; rcraid goes on
+with that as with any initialization and ends it NORMAL, and data above
+the mark stay (the rest is made consistent, not zeroed: the volume was
+hidden, so it held no data).  A RAID0 or Volume left so is read-only.
+The hiding is the driver's own, for the time it zeroes: such a volume is
+not one hidden from the OS that mdadm does not start (amd_vol_hidden).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  |  5 ++++
+ super-amd.c | 69 +++++++++++++++++++++++++++++++++++++++++++++++++----
+ 2 files changed, 69 insertions(+), 5 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index d26fd8c5..e4b6e12e 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -500,6 +500,11 @@ recorded as a volume to initialize, its members are zeroed on all disks at
+ once (on an HDD, which cannot zero by itself, that takes as long as writing
+ it whole), and mdmon then records it initialized.  Zeroing cut short (with
+ Ctrl-C) leaves it in the container, to be initialized as it is assembled.
++A RAID1, RAID10 or RAID5 volume the AMD driver was zeroing so and left
++unfinished is initialized by md from where the zeroing got to (the rest is
++made consistent, not zeroed; the AMD driver hides the volume from the OS
++while it zeroes it, so it holds no data); a RAID0 or Volume left so is
++read-only.
+ .IP
+ TRIM reaches a RAID1 or RAID10 volume only while every member reads
+ zeroes after it, and never a RAID5 volume, as with the AMD driver: mdmon
+diff --git a/super-amd.c b/super-amd.c
+index 6121f5c2..f80608f9 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -108,6 +108,7 @@
+  * Hidden from the OS (Hide in the menu, rcadm -M -h): the AMD driver gives
+  * it no disk (rcblob RC_STH_SyncLogicalArrays @00102460), the menu adds
+  * ", Hidden" (RAIDCoreDxe FUN_0000e410).  rcblob RC_SetAttribute @00166900.
++ * The AMD driver hides a volume so while it zeroes it (rcadm -C -z).
+  */
+ #define AMD_ATTR_HIDDEN		0x200
+ /*
+@@ -156,6 +157,7 @@
+ #define AMD_TRANSFORM_CREATE_REDUNDANCY	0x5355	/* initialization of a new volume */
+ #define AMD_TRANSFORM_CHECK_REDUNDANCY	0x5356	/* Verify, rcadm -M -cs */
+ #define AMD_TRANSFORM_RESTORE_SEGMENTS	0x5358	/* rebuild onto a spare */
++#define AMD_TRANSFORM_CREATE_ZERO	0x535b	/* a new volume zeroed, rcadm -C -z */
+ #define AMD_TRANSFORM_STARTED	0xa1a1
+ #define AMD_TRANSFORM_FAILED	0xa1a4
+ #define AMD_TRANSFORM_COMPLETED	0xa1a6
+@@ -1641,6 +1643,23 @@ static int amd_resync_transform(__u32 type)
+ 	       type == AMD_TRANSFORM_CHECK_REDUNDANCY;
+ }
+ 
++/*
++ * The AMD driver was zeroing new volume @v (rcadm -C -z, CREATE_ZERO;
++ * dumps/2026-11-23-q26zero): the transform log has how far, by the same
++ * regions as an initialization (rcblob RC_InitTransformStruct @00192fd0),
++ * and zeroes are in sync.  md initializes the rest as a resync, and mdmon
++ * records it an initialization before md may write (amd_zeroing_to_init).
++ * The driver hides such a volume from the OS (Attribute 0x200), so the
++ * rest holds no data.  Not a RAID0 or a Volume: md does not resync those,
++ * nor does mdmon run them - they stay read-only, for the AMD driver would
++ * go on zeroing them, over what Linux wrote.
++ */
++static int amd_zeroing(const struct amd_vol *v)
++{
++	return __le32_to_cpu(v->ld->transform_type) == AMD_TRANSFORM_CREATE_ZERO &&
++	       v->level != 0 && v->level != LEVEL_LINEAR;
++}
++
+ /* mdmon manages @v, or md runs it read-only: by its state and transform */
+ static void amd_classify_state(struct amd_vol *v)
+ {
+@@ -1670,7 +1689,7 @@ static void amd_classify_state(struct amd_vol *v)
+ 	 * Not a check of a volume gone critical since: the AMD driver checks
+ 	 * none (rcblob RC_CheckManageCheck), nor can md resync one.
+ 	 */
+-	v->init_pending = amd_resync_transform(type) &&
++	v->init_pending = (amd_resync_transform(type) || amd_zeroing(v)) &&
+ 		(type != AMD_TRANSFORM_CHECK_REDUNDANCY ||
+ 		 state == AMD_LD_STATE_NORMAL) &&
+ 		__le32_to_cpu(ld->transform_state) != AMD_TRANSFORM_COMPLETED;
+@@ -1685,12 +1704,16 @@ static void amd_classify_state(struct amd_vol *v)
+ 	 * An initialization, a check or a rebuild left unfinished goes on
+ 	 * from the volume's transform log (amd_tlog_read).  Any other
+ 	 * transform is an AMD migration: those md can run are supported
+-	 * (v->grow), with any other the volume is not assembled.
++	 * (v->grow), with any other the volume is not assembled.  The AMD
++	 * zeroing of a RAID0 or a Volume too, though its TransformState is 0
++	 * all along (the progress is in the log only; rcadm -C -z,
++	 * dumps/2026-11-23-q26zero): run read-write, what Linux wrote would be
++	 * zeroed as the AMD driver goes on.
+ 	 */
+ 	transform = type && !v->init_pending &&
+ 		type != AMD_TRANSFORM_RESTORE_SEGMENTS &&
+ 		__le32_to_cpu(ld->transform_state) != AMD_TRANSFORM_COMPLETED &&
+-		ld->transform_state;
++		(ld->transform_state || type == AMD_TRANSFORM_CREATE_ZERO);
+ 	if (v->single || v->grow) {
+ 		/*
+ 		 * md raid1 needs mdmon for its clean/active transitions even
+@@ -3726,11 +3749,14 @@ static int amd_pd_index(struct amd_super *super, __u64 id)
+  * A volume hidden from the OS is not started, as the AMD drivers give the
+  * OS no disk of it.  Not a v->blocked: md can run it, and does once
+  * --update=no-hidden clears the bit - also in an mdmon that loaded it
+- * hidden, so it is read from the LD each time.
++ * hidden, so it is read from the LD each time.  Not a volume the AMD
++ * driver hides while it zeroes it: it shows the volume once zeroed, and
++ * here the zeroing left unfinished goes on (amd_zeroing).
+  */
+ static int amd_vol_hidden(const struct amd_vol *v)
+ {
+-	return !!(__le32_to_cpu(v->ld->attribute) & AMD_ATTR_HIDDEN);
++	return (__le32_to_cpu(v->ld->attribute) & AMD_ATTR_HIDDEN) &&
++	       __le32_to_cpu(v->ld->transform_type) != AMD_TRANSFORM_CREATE_ZERO;
+ }
+ 
+ /*
+@@ -10949,6 +10975,38 @@ static void amd_note_checkpoints(struct active_array *a, struct amd_vol *v)
+ 	}
+ }
+ 
++/*
++ * md runs @v, which the AMD driver was zeroing (amd_zeroing): record it as
++ * an initialization, as the BIOS menu and mdadm -C create one, before md
++ * may write - with CREATE_ZERO the AMD driver would go on zeroing it, over
++ * what Linux wrote - and no more hidden, as the driver shows it once
++ * zeroed.  The log goes at once, from where md resyncs (as far as the
++ * zeroing got): the driver's has the other type now.
++ */
++static void amd_zeroing_to_init(struct active_array *a, struct amd_vol *v)
++{
++	struct amd_super *super = a->container->sb;
++	struct amd_ld *ld[] = { v->ld, v->link };
++	unsigned int i;
++
++	if (!v->init_pending ||
++	    __le32_to_cpu(v->ld->transform_type) != AMD_TRANSFORM_CREATE_ZERO)
++		return;
++	for (i = 0; i < ARRAY_SIZE(ld); i++)
++		if (ld[i]) {
++			ld[i]->transform_type =
++				__cpu_to_le32(AMD_TRANSFORM_CREATE_REDUNDANCY);
++			ld[i]->attribute &= ~__cpu_to_le32(AMD_ATTR_HIDDEN);
++		}
++	if (a->info.resync_start != MaxSector) {
++		v->mon.init_ckpt = amd_sync_to_volume(v, a->info.resync_start);
++		v->mon.init_tlog = 1;	/* written by amd_sync_metadata */
++	}
++	super->config_dirty = 1;
++	dprintf("array %d: the AMD zeroing goes on as an initialization\n",
++		a->info.container_member);
++}
++
+ static int amd_set_array_state(struct active_array *a, int consistent)
+ {
+ 	struct amd_vol *v = amd_active_vol(a);
+@@ -10958,6 +11016,7 @@ static int amd_set_array_state(struct active_array *a, int consistent)
+ 	if (consistent == 2) {
+ 		/* before md may write: written by amd_sync_metadata first */
+ 		amd_mark_missing(a, v);
++		amd_zeroing_to_init(a, v);
+ 		v->mon.members_checked = 1;
+ 		consistent = is_resync_complete(&a->info);
+ 		/* degraded: active, so that md rebuilds onto what it gets (as IMSM) */
+-- 
+2.47.3
+

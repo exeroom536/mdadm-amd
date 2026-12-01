@@ -1,0 +1,72 @@
+From 088e2513cf76475e716572f6ac12579cfb86f505 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 22:04:26 +0500
+Subject: [PATCH 136/145] imsm: a late reshape manager leaves an array
+ assembled again alone
+
+imsm_manage_reshape() waits for md at each migration unit.  Stopped
+meanwhile (SIGSTOP, a delay), the volume may be assembled again under
+its name, its reshape gone on by the mdadm that assembled it.  The late
+manager then failed to read sync_completed and on its way out (abort:)
+reset suspend_lo/hi - the window of writes the new manager holds over
+the unit it moves (with the check of Grow.c alone: 36864..43008 to
+0..0).  Or, its wait over on the new array, it would write a checkpoint
+of the array that was.
+
+With the members Grow.c opened for it (sysfs_members_still_in()): none
+in the array, neither.  The array still the same, nothing changes.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-intel.c | 21 ++++++++++++++++-----
+ 1 file changed, 16 insertions(+), 5 deletions(-)
+
+diff --git a/super-intel.c b/super-intel.c
+index ab4a95b7..7f94688c 100644
+--- a/super-intel.c
++++ b/super-intel.c
+@@ -12612,7 +12612,7 @@ int check_degradation_change(struct mdinfo *info,
+  * Parameters:
+  *	afd		: Backup handle (nattive) - not used
+  *	sra		: general array info
+- *	reshape		: reshape parameters - not used
++ *	reshape		: reshape parameters - the members of the array only
+  *	st		: supertype structure
+  *	blocks		: size of critical section [blocks]
+  *	fds		: table of source device descriptor
+@@ -12817,6 +12817,12 @@ static int imsm_manage_reshape(
+ 			dprintf("wait_for_reshape_imsm returned error!\n");
+ 			goto abort;
+ 		}
++		/*
++		 * Stopped meanwhile, the array may be assembled again under
++		 * its name: the checkpoint would be that of the array that was.
++		 */
++		if (!sysfs_members_still_in(reshape->members))
++			goto abort;
+ 
+ 		if (save_checkpoint_imsm(st, sra, UNIT_SRC_NORMAL) == 1) {
+ 			/* ignore error == 2, this can mean end of reshape here
+@@ -12861,10 +12867,15 @@ static int imsm_manage_reshape(
+ 
+ abort:
+ 	free(buf);
+-	/* See Grow.c: abort_reshape() for further explanation */
+-	sysfs_set_num(sra, NULL, "suspend_lo", 0x7FFFFFFFFFFFFFFFULL);
+-	sysfs_set_num(sra, NULL, "suspend_hi", 0);
+-	sysfs_set_num(sra, NULL, "suspend_lo", 0);
++	/*
++	 * See Grow.c: abort_reshape() for further explanation.  An array
++	 * assembled again under the name has its own window: of its manager.
++	 */
++	if (sysfs_members_still_in(reshape->members)) {
++		sysfs_set_num(sra, NULL, "suspend_lo", 0x7FFFFFFFFFFFFFFFULL);
++		sysfs_set_num(sra, NULL, "suspend_hi", 0);
++		sysfs_set_num(sra, NULL, "suspend_lo", 0);
++	}
+ 
+ 	return ret_val;
+ }
+-- 
+2.47.3
+

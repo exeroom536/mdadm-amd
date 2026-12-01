@@ -1,0 +1,271 @@
+From e4cca86526d85131c494a94f3fab6bbac32013ff Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 01:17:10 +0500
+Subject: [PATCH 067/145] super-amd: --add to a container with no mdmon, as
+ --remove does
+
+mdmon does not run for a container whose volumes are RAID0 or Volume
+only, or none at all; --add was refused there, so such a container could
+not get a spare - nor its RAID0 grow into a RAID10 or onto more disks.
+The --remove and --update-subarray of such a container already write
+the configuration from mdadm.  --add now does the same: the ADD the
+monitor applies, then the disk taken in as ATTACH takes one --add
+initialized, written to the configuration read afresh under the
+exclusive open of the container that Manage holds.  The configuration
+replaces the one of @st: Manage calls sync_metadata next.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  |   6 +--
+ super-amd.c | 146 +++++++++++++++++++++++++++++++++++++++++-----------
+ 2 files changed, 118 insertions(+), 34 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index eaf15b74..d54d9418 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -444,9 +444,9 @@ format for 4Kn disks.
+ A disk added to the container with
+ .B \-\-add
+ becomes an AMD global hot spare, as with the firmware menu's Assign Global
+-Hot Spare.  mdmon records the new disk, so it must be running for the
+-container: it is started with a RAID1, RAID10, RAID5 or RAIDABLE volume,
+-not with RAID0 and Volume ones.
++Hot Spare.  mdmon records the new disk; with no mdmon for the container
++(it runs for RAID1, RAID10, RAID5 and RAIDABLE volumes, not for RAID0 and
++Volume ones) mdadm records it itself.
+ A disk with a partition table is refused; a new disk with a file system,
+ LVM, LUKS or RAID metadata that mdadm knows is taken only with
+ .BR \-\-force .
+diff --git a/super-amd.c b/super-amd.c
+index 5e404a56..2db826c0 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -6477,6 +6477,9 @@ static int amd_insert_ld(struct amd_super *super, unsigned int at,
+ 			 const void *rec, unsigned int size);
+ static int amd_packet_reserve(struct amd_super *super, unsigned int size);
+ static int amd_add_new(struct supertype *st, int fd, char *devname);
++static int amd_add_here(struct supertype *st, const struct amd_update_disk *u,
++			int fd);
++static int amd_write_changed(struct amd_super *super);
+ static int amd_erase(int fd);
+ static int amd_in_volume(const struct amd_vol *v, __u64 id);
+ static int amd_vol_has_disk(const struct amd_vol *v, __u64 id);
+@@ -7360,11 +7363,11 @@ static dev_t amd_add_rdev;
+ 
+ /*
+  * mdadm --add of @subdev to the container, before Manage wipes the disk
+- * (Kill) and hands it to add_to_super_amd blank.  mdmon records the disk,
+- * so it must run.  A disk the configuration has as a non-RAID one: only
+- * blank, and never with a RAIDCore label (a Legacy disk holding data) -
+- * nor a disk we cannot read to tell.  A disk of this configuration keeps
+- * its DeviceID (a member failed on errors given back).
++ * (Kill) and hands it to add_to_super_amd blank.  A disk the configuration
++ * has as a non-RAID one: only blank, and never with a RAIDCore label (a
++ * Legacy disk holding data) - nor a disk we cannot read to tell.  A disk of
++ * this configuration keeps its DeviceID (a member failed on errors given
++ * back).
+  */
+ static int amd_check_add(struct supertype *st, char *subdev)
+ {
+@@ -7375,11 +7378,6 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ 
+ 	super->add_id = 0;
+ 	super->add_checked = 0;
+-	if (!mdmon_running(st->container_devnm)) {
+-		pr_err("%s: mdmon records a new disk, and it does not run for this container: it runs while a RAID1, RAID10, RAID5 or RAIDABLE volume of it is started\n",
+-		       subdev);
+-		goto out;
+-	}
+ 	fd = open(subdev, O_RDONLY);
+ 	table = md && is_fd_valid(fd) ? amd_foreign_table(fd, md) : -1;
+ 	if (table < 0) {
+@@ -7567,8 +7565,10 @@ static int amd_has_pd(struct amd_super *super, const void *id)
+  * mdadm --add, after Manage wiped the disk: initialize it as the BIOS
+  * menu does (Initialize; a new disk also Assign Global Hot Spare: label
+  * SpareInfo 0x100) and tell mdmon (ADD), which records it in
+- * the configuration and rebuilds onto it.  The descriptor is ours on
+- * success (Manage): closed here, as the disk must be free for the kernel.
++ * the configuration and rebuilds onto it - with no mdmon, record it here
++ * (amd_add_here): a rebuild onto it waits for its volume to start.  The
++ * descriptor is ours on success (Manage): closed here, as the disk must be
++ * free for the kernel.
+  */
+ static int amd_add_new(struct supertype *st, int fd, char *devname)
+ {
+@@ -7577,7 +7577,8 @@ static int amd_add_new(struct supertype *st, int fd, char *devname)
+ 	struct amd_update_disk *u;
+ 	unsigned long long dsize;
+ 	__u32 spare = AMD_SPARE_GLOBAL;
+-	int rv, nonraid = 0, member = 0;
++	__u64 known = super->add_id;
++	int rv, nonraid = 0, member = 0, lowest;
+ 	struct amd_disk d;
+ 	struct stat stb;
+ 
+@@ -7611,12 +7612,19 @@ static int amd_add_new(struct supertype *st, int fd, char *devname)
+ 	u = xcalloc(1, sizeof(*u));
+ 	u->type = AMD_UPDATE_ADD;
+ 	u->id = d.device_id;
+-	u->known = super->add_id != 0;
++	u->known = known != 0;
+ 	u->sectors = d.sectors;
+ 	u->features = amd_pd_features(fd, d.major, d.minor);
+-	st->update_tail = &st->updates;
+-	append_metadata_update(st, u, sizeof(*u));
+-	rv = amd_mdmon_recorded(st, amd_has_pd, &d.device_id);
++	/* what to say: amd_add_here gives @st the configuration it wrote */
++	lowest = !known && d.device_id < super->container_id;
++	if (mdmon_running(st->container_devnm)) {
++		st->update_tail = &st->updates;
++		append_metadata_update(st, u, sizeof(*u));
++		rv = amd_mdmon_recorded(st, amd_has_pd, &d.device_id);
++	} else {
++		rv = amd_add_here(st, u, fd);
++		free(u);
++	}
+ 	if (rv) {
+ 		/* not in the configuration: no label of it on the disk either */
+ 		amd_erase(fd);
+@@ -7625,16 +7633,16 @@ static int amd_add_new(struct supertype *st, int fd, char *devname)
+ 			       name);
+ 		return 1;
+ 	}
+-	if (!super->add_id && d.device_id < super->container_id)
++	if (lowest)
+ 		amd_new_container_uuid(st, d.device_id, name);
+ 	if (st->verbose >= 0) {
+ 		if (nonraid)
+ 			pr_err("%s: a non-RAID disk of the AMD RAID configuration, initialized as an AMD global hot spare\n",
+ 			       name);
+-		else if (super->add_id && !member)
++		else if (known && !member)
+ 			pr_err("%s: dropped from its volumes, added back as an AMD global hot spare\n",
+ 			       name);
+-		else if (super->add_id)
++		else if (known)
+ 			pr_err("%s: a former member, it will be rebuilt\n",
+ 			       name);
+ 		else
+@@ -9021,6 +9029,29 @@ static int amd_attach_disk(struct supertype *st, int fd, char *devname)
+ 	return 0;
+ }
+ 
++/*
++ * Disk @d, which mdadm --add initialized (a label, no configuration of
++ * its own: amd_init_disk), has "seen" the current packet, as the disks of
++ * mdadm -C (amd_build_packet): it gets the next configuration as one that
++ * is up to date.
++ */
++static void amd_fresh_seen(struct amd_super *super, struct amd_disk *d)
++{
++	struct amd_packet_header *h = super->packet;
++
++	d->commit_valid = 1;
++	d->generation = super->generation;
++	d->committed_checksum = __le64_to_cpu(h->checksum);
++	d->packet_lba = 0;
++	d->packet_size = 0;
++	d->packet_number = 0;
++	d->features = AMD_FEATURES;
++	d->md_failed = 0;
++	d->spare_failed = 0;
++	d->last_online = super->serial;
++	d->foreign = super->foreign;
++}
++
+ /*
+  * ATTACH (monitor): a disk of this configuration that has seen no newer
+  * one is taken in and gets the following configurations too; one mdadm
+@@ -9048,17 +9079,7 @@ static void amd_attach_update(struct supertype *st,
+ 		goto refuse;
+ 	d = amd_find_disk(super, u->id);
+ 	if (d && d->fresh && d->fd < 0) {
+-		d->commit_valid = 1;
+-		d->generation = super->generation;
+-		d->committed_checksum = __le64_to_cpu(h->checksum);
+-		d->packet_lba = 0;
+-		d->packet_size = 0;
+-		d->packet_number = 0;
+-		d->features = AMD_FEATURES;
+-		d->md_failed = 0;
+-		d->spare_failed = 0;
+-		d->last_online = super->serial;
+-		d->foreign = super->foreign;
++		amd_fresh_seen(super, d);
+ 		super->config_dirty = 1;
+ 	} else if (u->commit_valid && u->generation <= super->generation &&
+ 		   (!d || d->fd < 0)) {
+@@ -9125,6 +9146,69 @@ refuse:
+ 	free(rec);
+ }
+ 
++/*
++ * mdadm --add with no mdmon for the container - no volume of it runs that
++ * mdmon keeps: only RAID0 or Volume, or none started.  This process
++ * records disk @u->id, initialized on @fd, as it drops spare roles
++ * (amd_apply_here): the ADD the monitor applies (amd_add_pd), then
++ * the disk taken in as ATTACH takes one mdadm --add initialized, so that
++ * it gets this configuration too.  To the configuration read afresh, under
++ * the exclusive open of the container that Manage holds
++ * (manage_add_external; Create, Kill and Update_subarray write under it
++ * too).  It replaces @st's: the sync_metadata Manage calls next with no
++ * mdmon would otherwise have the configuration from before the disk.  0,
++ * or -1 if the disk was not recorded (said here).
++ */
++static int amd_add_here(struct supertype *st, const struct amd_update_disk *u,
++			int fd)
++{
++	struct supertype *tst = dup_super(st);
++	void *space = xcalloc(1, sizeof(struct amd_disk));
++	struct amd_super *super;
++	struct amd_disk *d;
++	struct stat stb;
++	int cfd, rv = -1;
++
++	cfd = open_dev(st->container_devnm);
++	if (!is_fd_valid(cfd) || tst->ss->load_container(tst, cfd, NULL) != 0 ||
++	    fstat(fd, &stb) != 0) {
++		pr_err("cannot load the AMD RAID configuration\n");
++		goto out;
++	}
++	super = tst->sb;
++	d = NULL;
++	if (amd_packet_reserve(super, sizeof(struct amd_pd)) == 0) {
++		amd_reparse(super);
++		amd_add_pd(tst, u, &space);
++		d = amd_find_disk(super, u->id);
++	}
++	/* the check before the wipe (amd_check_add) was on the one loaded first */
++	if (!d || !d->fresh || d->fd >= 0) {
++		pr_err("cannot record the disk in the AMD RAID configuration (it changed meanwhile?)\n");
++		goto out;
++	}
++	amd_fresh_seen(super, d);
++	d->fd = dup(fd);
++	d->major = major(stb.st_rdev);
++	d->minor = minor(stb.st_rdev);
++	d->sectors = u->sectors;
++	d->removed = 0;
++	super->legacy_checked = 1;
++	amd_repair_legacy(super, 1);	/* as -C does: see amd_repair_legacy */
++	/* a disk that takes it with no descriptor (dup failed): written to none */
++	if (amd_write_changed(super) != 0)
++		goto out;
++	tst->sb = st->sb;
++	st->sb = super;
++	rv = 0;
++out:
++	close_fd(&cfd);
++	tst->ss->free_super(tst);
++	free(tst);
++	free(space);
++	return rv;
++}
++
+ static int add_to_super_amd(struct supertype *st, mdu_disk_info_t *dinfo,
+ 			    int fd, char *devname, unsigned long long data_offset)
+ {
+-- 
+2.47.3
+

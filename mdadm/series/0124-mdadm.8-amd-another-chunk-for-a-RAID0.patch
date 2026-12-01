@@ -1,0 +1,32 @@
+From 3ce72a4ff8f43d1d14c8733ac2dc250de16e2589 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 12:31:00 +0500
+Subject: [PATCH 124/145] mdadm.8: amd - another chunk for a RAID0
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index 7f8dd1b2..0056e0fc 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -413,11 +413,12 @@ migration moved already gets disks the same way, its data where they are,
+ as AMD does it: the first stripes go through the log of their data AMD
+ keeps in front of each member, the rest as md reshapes it in place.
+ .B "\-\-grow \-\-chunk"
+-of a RAID5 volume, with
++of a RAID0 or RAID5 volume, with
+ .B \-\-raid\-devices
+ or not, or of a RAID10 gives it another of the chunk sizes the AMD BIOS
+ menu makes (64, 128 or 256 KiB): md reshapes it the same way, the data
+-moving 9 MiB down on each disk.  The AMD software itself never changes the
++moving 9 MiB down on each disk (a RAID0 as a RAID4 without its parity,
++again).  The AMD software itself never changes the
+ chunk; mdadm records the change as a migration its driver carries out, so
+ that the AMD driver goes on with one stopped midway.  Data a migration
+ moved down before go back up 9 MiB, from the end of the volume, as AMD
+-- 
+2.47.3
+

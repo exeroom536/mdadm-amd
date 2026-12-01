@@ -1,0 +1,71 @@
+From 1dcc3620a6dc3345439f605c566a2d252646dd53 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 00:50:12 +0500
+Subject: [PATCH 079/145] super-amd: mdadm --add of a copy of a disk of the
+ container: a new disk
+
+--add took the DeviceID on the label of a copy (dd) of a disk the
+container has for that of a member given back: the copy was initialized
+with the DeviceID of the disk in service, "a former member, it will be
+rebuilt" was said, mdmon left it out (that disk is open) and nothing was
+rebuilt - two disks of one ID, the next one unused again.  It is another
+disk: a new one, with its own DeviceID, a global hot spare - as IMSM,
+which knows a disk by its serial number, takes a copy of a member.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 24 +++++++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index d7913b44..3e2038ad 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -7655,6 +7655,17 @@ static int amd_add_holds_data(struct amd_super *super, int fd, char *subdev,
+ 	return foreign;
+ }
+ 
++/* @fd is another disk than the one of DeviceID @id the container has: a copy */
++static int amd_copy_of_disk_here(struct amd_super *super, int fd, __u64 id)
++{
++	struct amd_disk *d = amd_find_disk(super, id);
++	struct stat stb;
++
++	return d && d->fd >= 0 && fstat(fd, &stb) == 0 &&
++	       ((int)major(stb.st_rdev) != d->major ||
++		(int)minor(stb.st_rdev) != d->minor);
++}
++
+ /*
+  * The disk mdadm --add is taking: Manage wipes it (Kill, store_super_amd)
+  * between amd_check_add and add_to_super_amd, and that wipe is no
+@@ -7668,7 +7679,7 @@ static dev_t amd_add_rdev;
+  * has as a non-RAID one: only blank, and never with a RAIDCore label (a
+  * Legacy disk holding data) - nor a disk we cannot read to tell.  A disk of
+  * this configuration keeps its DeviceID (a member failed on errors given
+- * back).
++ * back) - not a copy of a disk the container has.
+  */
+ static int amd_check_add(struct supertype *st, char *subdev)
+ {
+@@ -7694,6 +7705,17 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ 	if (amd_read(fd, AMD_METADATA_LBA, md, AMD_SECTOR) == 0 &&
+ 	    __le64_to_cpu(md->ident) == AMD_RC_IDENT)
+ 		i = amd_pd_index(super, __le64_to_cpu(md->device_id));
++	if (i >= 0 &&
++	    amd_copy_of_disk_here(super, fd, __le64_to_cpu(md->device_id))) {
++		/*
++		 * A copy (dd) of a disk the container has: another disk, as
++		 * IMSM (which knows a disk by its serial number) takes it -
++		 * the DeviceID it carries would make two disks of one.
++		 */
++		pr_err("%s has the DeviceID of a disk of the container (%016llx): a copy of it, added as a new disk\n",
++		       subdev, (unsigned long long)__le64_to_cpu(md->device_id));
++		i = -1;
++	}
+ 	if (i >= 0) {
+ 		if (__le32_to_cpu(super->pd[i]->device_type) != AMD_DEV_RAIDCORE_DISK) {
+ 			pr_err("%s is a Legacy (non-RAID) disk of the AMD RAID configuration: it holds data, not adding it\n",
+-- 
+2.47.3
+

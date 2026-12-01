@@ -103,8 +103,9 @@ with a Legacy array of its own.
 **This mdadm** finds disks by their IDs (a hash of the serial number), not by handle or port, so a configuration
 written by AMD is assembled as it is. It tells a configuration it wrote itself from AMD's by the number and the
 checksum together, so a number that went back is not taken for its own (this decides whether the md bitmap is
-trusted, [install.md](install.md#the-md-bitmap)). `--add` refuses an NVMe disk Windows recorded "not initialized":
-initialize it in the BIOS menu or with `rcadm -M -id` first.
+trusted, [install.md](install.md#the-md-bitmap)). `--add` takes a blank disk Windows recorded "not initialized" as
+AMD's Initialize does (since 1.6.5; before, it had to be initialized in the BIOS menu or with `rcadm -M -id`); one
+that holds data is refused.
 
 ## The transform log is trusted as written
 

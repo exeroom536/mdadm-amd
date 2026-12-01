@@ -1,0 +1,175 @@
+From 7eb8713f4456fb9878bcfae35766d1a47eaa16a5 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 09:47:49 +0500
+Subject: [PATCH 116/145] super-amd: spare criteria, a blank disk plugged in
+ becomes a global spare
+
+AMD rebuilds a degraded volume onto a disk inserted and made a spare
+("AMD RAID User Guide" 1.5, Mirror Rebuilding), and a global spare serves
+any volume it has room for (2.10).  mdadm does it with POLICY
+action=spare: mdadm -I of a blank disk adds it to the container in its
+domain, mdadm --monitor moves a spare there from another array of the
+spare-group.  Without get_spare_criteria the common code took any disk.
+
+get_spare_criteria_amd: 512-byte sectors (amd_validate_disk), and room to
+take the place of any one disk in its RAID1, RAID10 and RAID5 volumes, as
+for IMSM: the sum of the AllocatedSpace of its elements there, from
+0x100000 as amd_free_spare places them on a disk with nothing else on it,
+within the capacity AMD gives the disk (amd_align_capacity, inverted by
+amd_capacity_disk).  A smaller disk is not taken by itself - it would sit
+there as a spare short of the room; --add still takes it.  mdadm.8: the
+POLICY line.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  | 30 +++++++++++++++++++++
+ super-amd.c | 78 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 108 insertions(+)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index c172a03d..fc358329 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -526,6 +526,36 @@ made consistent, not zeroed; the AMD driver hides the volume from the OS
+ while it zeroes it, so it holds no data); a RAID0 or Volume left so is
+ read-only.
+ .IP
++A blank disk plugged in can become a global hot spare by itself, as with
++the AMD driver, which rebuilds a volume onto a new disk once it is made a
++spare: when
++.B "mdadm \-\-incremental"
++is run for it (by udev, see
++.BR \-\-udev\-rules ),
++a
++.B POLICY
++line with
++.B action=spare
++lets it add the disk to an AMD container in its domain, for example
++.IP
++.nf
++  POLICY domain=amd metadata=amd action=spare
++         path=pci-0000:03:00.0-ata-*
++.fi
++.IP
++with the ports of the controller AMD RAID uses (see
++.BR /dev/disk/by-path ;
++the second line continues the first); the disks of the container must
++be in that domain too.  Only a disk with no metadata and no partition
++table is taken, and only one with room to take the place of any one disk
++in the container's RAID1, RAID10 and RAID5 volumes (AMD rebuilds onto a global spare only if it has room for
++the member); a smaller one can still be added with
++.BR \-\-add .
++.B "mdadm \-\-monitor"
++moves a spare of another array of the same
++.B spare\-group
++or domain into the container by the same rule.
++.IP
+ TRIM reaches a RAID1 or RAID10 volume only while every member reads
+ zeroes after it, and never a RAID5 volume, as with the AMD driver: mdmon
+ sets the volume's
+diff --git a/super-amd.c b/super-amd.c
+index 4c993aeb..67cb8312 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -919,6 +919,15 @@ static unsigned long long amd_align_capacity(unsigned long long sectors)
+ 	       AMD_DEFAULT_ALLOC_LBA;
+ }
+ 
++/* the fewest sectors a disk needs for amd_align_capacity to give it @cap */
++static unsigned long long amd_capacity_disk(unsigned long long cap)
++{
++	if (cap <= AMD_DEFAULT_ALLOC_LBA)
++		return cap;
++	return ROUND_UP(cap - AMD_DEFAULT_ALLOC_LBA, 0x40000ULL) +
++	       AMD_DEFAULT_ALLOC_LBA;
++}
++
+ /*
+  * Where extents on the RAIDCore disk of @pd (@sectors big) may reach: its
+  * PD Capacity, but not past the aligned size - an older mdadm recorded the
+@@ -16668,6 +16677,74 @@ static struct amd_disk *amd_find_spare(struct amd_super *super,
+ 	return d ? d : amd_free_spare(super, v, NULL, el);
+ }
+ 
++/*
++ * The sectors the elements of RAID1, RAID10 and RAID5 volumes take on disk
++ * @id: what a spare taking its place is to hold.  RAID0, Volume and RAIDABLE
++ * take no spare (amd_activate_spare).
++ */
++static unsigned long long amd_redundant_on_disk(const struct amd_super *super,
++						__u64 id)
++{
++	unsigned long long sum = 0;
++	int vol, i;
++
++	for (vol = 0; vol < super->nvol; vol++) {
++		const struct amd_vol *v = &super->vol[vol];
++
++		if (v->single || (v->level != 1 && v->level != 10 && v->level != 5))
++			continue;
++		for (i = 0; i < v->nel; i++)
++			if (__le64_to_cpu(v->el[i].id.id) == id)
++				sum += __le64_to_cpu(v->el[i].allocated.size);
++	}
++	return sum;
++}
++
++/*
++ * What a disk must have to be a spare of the container (mdadm -I of a blank
++ * disk with POLICY action=spare, mdadm --monitor moving spares): 512-byte
++ * sectors (amd_validate_disk), and room to take the place of any one disk -
++ * as for IMSM - in its redundant volumes: amd_free_spare puts their elements
++ * one after another from 0x100000 on a disk with nothing else on it, within
++ * the capacity AMD gives the disk.  The AMD driver rebuilds onto a global
++ * spare only if it has the room ("AMD RAID User Guide" 2.10: assigning one
++ * reserves no space); a smaller disk would sit there short of it, so mdadm
++ * takes none by itself (--add still does).  As for IMSM, the metadata is
++ * read from the container @mddev_path if it is not loaded.
++ */
++static mdadm_status_t get_spare_criteria_amd(struct supertype *st,
++					     char *mddev_path,
++					     struct spare_criteria *c)
++{
++	unsigned long long need = 0;
++	struct amd_super *super;
++	int loaded = 0, i;
++
++	c->criteria_set = false;
++	if (!st->sb) {
++		int fd = mddev_path ? open(mddev_path, O_RDONLY) : -1;
++		int rv = is_fd_valid(fd) ? load_container_amd(st, fd, NULL) : 1;
++
++		close_fd(&fd);
++		if (rv)
++			return MDADM_STATUS_ERROR;
++		loaded = 1;
++	}
++	super = st->sb;
++	for (i = 0; i < super->npd; i++)
++		need = max(need, amd_redundant_on_disk(super,
++				__le64_to_cpu(super->pd[i]->id.id)));
++	/* volumes start at AMD_DEFAULT_ALLOC_LBA, Initialize zeroes both ends */
++	need = max(amd_capacity_disk(AMD_DEFAULT_ALLOC_LBA + need),
++		   2ULL * AMD_INIT_ZERO + AMD_DEFAULT_ALLOC_LBA);
++	c->min_size = need * AMD_SECTOR;
++	c->sector_size = AMD_SECTOR;
++	c->criteria_set = true;
++	if (loaded)
++		free_super_amd(st);
++	return MDADM_STATUS_SUCCESS;
++}
++
+ /*
+  * Spare roles from mdadm (subarray_spare_amd): a dedicated hot spare of a
+  * volume assigned or unassigned (the menu's Manage Dedicated Hot Spares and
+@@ -18139,6 +18216,7 @@ struct superswitch super_amd = {
+ 	.subarray_spare = subarray_spare_amd,
+ 	.subarray_replace = subarray_replace_amd,
+ 	.load_container	= load_container_amd,
++	.get_spare_criteria = get_spare_criteria_amd,
+ 	.match_home	= match_home_amd,
+ 	.uuid_from_super = uuid_from_super_amd,
+ 	.getinfo_super	= getinfo_super_amd,
+-- 
+2.47.3
+

@@ -1,7 +1,8 @@
-From b87c80cd96a1c661bb504fe1abbfc2cf04d22eb4 Mon Sep 17 00:00:00 2001
+From ef6a1d14f7ff44235aa0062e61f57b3f7253563e Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:38 +0500
-Subject: [PATCH 21/62] Create: recognise XFS, btrfs, LUKS and LVM on a device
+Subject: [PATCH 021/145] Create: recognise XFS, btrfs, LUKS and LVM on a
+ device
 
 Create warns about an ext2/3/4 or reiserfs file system on a device it is
 about to use, and asks before it goes on; it says nothing about the
@@ -35,10 +36,10 @@ index 1d16b98e..ab1ba6e0 100644
  			if (own_partition_table(st, fd)) {
  				/* the metadata's own partition */
 diff --git a/mdadm.h b/mdadm.h
-index a5c522ce..0b011b41 100644
+index b88e80fe..66856b53 100644
 --- a/mdadm.h
 +++ b/mdadm.h
-@@ -1541,6 +1541,7 @@ extern int parse_num(int *dest, const char *num);
+@@ -1544,6 +1544,7 @@ extern int parse_num(int *dest, const char *num);
  extern int parse_cluster_confirm_arg(char *inp, char **devname, int *slot);
  extern bool check_ext2(int fd, char *name);
  extern int check_reiser(int fd, char *name);
@@ -47,7 +48,7 @@ index a5c522ce..0b011b41 100644
  extern int check_partitions(int fd, char *dname,
  			    unsigned long long freesize,
 diff --git a/util.c b/util.c
-index 0d91a7ff..d44f5ddf 100644
+index 88199a65..13f60a5b 100644
 --- a/util.c
 +++ b/util.c
 @@ -663,6 +663,53 @@ int check_reiser(int fd, char *name)
@@ -103,7 +104,7 @@ index 0d91a7ff..d44f5ddf 100644
 +
  int check_raid(int fd, char *name)
  {
- 	struct mdinfo info;
+ 	struct supertype *st = guess_super(fd);
 -- 
 2.47.3
 

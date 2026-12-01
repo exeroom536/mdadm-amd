@@ -1,0 +1,49 @@
+From 4f273645aaab65c6f954d95f10c6b746929e895f Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 00:42:20 +0500
+Subject: [PATCH 087/145] super-amd: a migration growing in place or adding
+ mirrors goes on degraded after a restart
+
+A member that failed in a RAID10 growing in place (mdadm --grow --size)
+or in a RAID0 becoming a RAID10 (a new mirror) leaves the volume
+critical; when the system went down before mdmon wrote the end, the next
+assembly ran the volume read-only - its migration pending for good,
+writes refused (EPERM), even with every disk back.  Only a migration
+moving data (AMD_GROW_RESHAPE) was taken degraded.  The AMD driver goes
+on with any migration whose LDs are not dead (rcblob
+RC_CheckTransformStatus): so does mdmon now - md resyncs the tail or
+recovers the other mirrors, the migration ends critical.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 7d41159c..b9b9c813 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -1687,11 +1687,17 @@ static void amd_classify_state(struct amd_vol *v)
+ 		 */
+ 		v->managed = state == AMD_LD_STATE_NORMAL && (!transform || v->grow);
+ 		/*
++		 * A migration goes on degraded, as the AMD driver's does: only
++		 * a dead LD stops it (rcblob RC_CheckTransformStatus @0018ec70).
+ 		 * Data moving onto more disks are only readable through md's
+-		 * reshape: it goes on degraded, as the AMD driver's does
+-		 * (rcblob RC_CheckTransformStatus @0018ec70).
++		 * reshape; a volume growing in place or getting mirrors, read-
++		 * only, would keep its migration pending for good - a member
++		 * failed, then the system went down before the end was written
++		 * (q26degrow: RAID10 --grow --size, RAID0 -> RAID10).  Not a
++		 * RAIDABLE: critical, its one member is gone.
+ 		 */
+-		if (v->grow == AMD_GROW_RESHAPE && state == AMD_LD_STATE_CRITICAL)
++		if (v->grow && v->grow != AMD_GROW_MIRROR &&
++		    state == AMD_LD_STATE_CRITICAL)
+ 			v->managed = 1;
+ 		v->readonly = !v->managed;
+ 	} else if (v->level == 0 || v->level == LEVEL_LINEAR) {
+-- 
+2.47.3
+

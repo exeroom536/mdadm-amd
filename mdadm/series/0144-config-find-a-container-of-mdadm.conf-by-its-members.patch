@@ -1,0 +1,221 @@
+From f4ddf5316e849ccb428cff6092d3045a717b88f3 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 07:32:07 +0500
+Subject: [PATCH 144/145] config: find a container of mdadm.conf by its members
+ when its UUID moved
+
+The UUID of an AMD RAIDXpert2 container comes from the lowest DeviceID
+among its disks (super-amd.c amd_container_uuid(): AMD records no ID of
+a set of disks), so it changes when that disk leaves the configuration -
+mdadm --zero-superblock of the disk out of the container, the Windows
+driver that ran without it, a disk with a lower ID added (mdadm, the
+BIOS menu).  mdadm says so ("update mdadm.conf if it names the
+container"), but mdadm.conf, and its copy in the initramfs, keep the old
+UUID, and at the next boot (in a VM, loop devices, an mdadm.conf of
+--examine --scan or --detail --scan):
+
+- mdadm -As assembled nothing, silently (rc 2): there are ARRAY lines,
+  so it does not auto-assemble, and none matches;
+- mdadm -I with AUTO -all (Fedora's "AUTO +imsm +1.x -all") neither;
+- mdadm -I without it assembled them under other names (/dev/md/amd0,
+  /dev/md/<volume>_0): the container line did not match, nor the member
+  line, whose container=<UUID> named no container in the map.
+
+The UUIDs of the volumes stay (from the IDs of their LDs), and the
+member lines carry them.  conf_follow_container(), called by
+conf_match() for a container: a member line with the UUID of a member
+of this container that names by UUID a container without a line, or -
+when no line has the UUID of this container - whose container line it
+names by UUID or by name, means this container.  That container line
+and the member lines naming it by UUID take the new UUID, in memory for
+this run; mdadm says to update mdadm.conf.  So mdadm -I (udev, the
+initramfs) and Incremental_container() find the lines as before the
+change.
+
+A member counts when it has a device of the container (or, once the
+container runs, any: its spare arriving): a disk the AMD driver dropped
+from its set still lists the set's volumes with none of their elements,
+and must not take a line of the set (tried in a VM).  The container's
+own UUID in a line wins: a line of another container is never taken.
+The other formats keep their container UUIDs, so this only meets a
+member line whose container=<UUID> no container has.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ config.c        | 122 ++++++++++++++++++++++++++++++++++++++++++++++++
+ mdadm.conf.5.in |   7 +++
+ mdadm.h         |   1 +
+ 3 files changed, 130 insertions(+)
+
+diff --git a/config.c b/config.c
+index 84cc683a..b6c624b0 100644
+--- a/config.c
++++ b/config.c
+@@ -1284,12 +1284,134 @@ int conf_name_is_free(char *name)
+ 	return 1;
+ }
+ 
++/*
++ * Does the ARRAY line @member name @cont as its container: by UUID
++ * (container=<uuid>, as --examine --scan writes it) or by name
++ * (container=<device>, as --detail --scan does)?
++ */
++static bool names_container(struct mddev_ident *member,
++			    struct mddev_ident *cont)
++{
++	int uuid[4];
++
++	if (!member->container || !member->member || !cont->uuid_set ||
++	    cont->container || cont->member)
++		return false;
++	if (member->container[0] == '/')
++		return cont->devname &&
++		       devname_matches(member->container, cont->devname);
++	return parse_uuid(member->container, uuid) &&
++	       same_uuid(uuid, cont->uuid, 0);
++}
++
++/*
++ * Does the container hold a member with UUID @uuid: with a device of the
++ * container in it, or any once the container runs (its spare comes)?  A
++ * disk the AMD driver dropped from its set still lists the volumes of the
++ * set, with none of its elements: that is not their container.
++ */
++static bool holds_member(struct mdinfo *list, int uuid[4], int swapuuid,
++			 bool running)
++{
++	for (; list; list = list->next)
++		if (same_uuid(uuid, list->uuid, swapuuid) &&
++		    (list->devs || running))
++			return true;
++	return false;
++}
++
++/* @uuid as parse_uuid() reads it back: container= of a member line */
++static char *uuid_text(int uuid[4], char *buf)
++{
++	sprintf(buf, "%08x:%08x:%08x:%08x", (unsigned int)uuid[0],
++		(unsigned int)uuid[1], (unsigned int)uuid[2],
++		(unsigned int)uuid[3]);
++	return buf;
++}
++
++/**
++ * conf_follow_container() - find the ARRAY lines of a container by its members.
++ * @st: the container, or a device of it, loaded.
++ * @info: what getinfo_super() says of @st.
++ *
++ * The UUID of an array does not change - but AMD RAIDXpert2 records no ID of
++ * its set of disks, and super-amd.c derives the container UUID from the
++ * lowest DeviceID: it changes when that disk leaves the configuration
++ * (mdadm --zero-superblock, the BIOS menu, the Windows driver) or a disk
++ * with a lower one joins.  The UUIDs of the volumes stay: they come from
++ * their own IDs.  So a member line that has the UUID of a member of this
++ * container (holds_member()) and names another container by UUID - one
++ * without a line, or, when no line has the UUID of this container, one
++ * whose line it names by UUID or by name - means this container: that
++ * line is this container's by its old UUID.  It, and the member lines
++ * naming it by UUID, take the UUID of the container for the rest of this
++ * run, in memory: else mdadm -As (which assembles only the ARRAY lines
++ * there are) would not assemble it at boot, nor mdadm -I with AUTO -all,
++ * and mdadm -I would give it and its members other names.  mdadm.conf
++ * itself is for the user to update.
++ */
++void conf_follow_container(struct supertype *st, struct mdinfo *info)
++{
++	struct mddev_ident *list = conf_get_ident(NULL), *m, *c = NULL;
++	struct mdinfo *content = NULL;
++	struct map_ent *map = NULL;
++	int old[4], new[4], uuid[4];
++	char buf[40], text[40];
++	bool own = false, asked = false, running = false;
++
++	if (!is_container(info->array.level) || !st->ss->container_content)
++		return;
++	copy_uuid(new, info->uuid, st->ss->swapuuid);	/* as parse_uuid() */
++	for (m = list; m; m = m->next)
++		own |= m->uuid_set && same_uuid(m->uuid, new, 0);
++	for (m = list; m; m = m->next) {
++		if (!m->container || !m->member || !m->uuid_set)
++			continue;
++		for (c = list; c; c = c->next)
++			if (names_container(m, c))
++				break;
++		/* its own line, another container's, another format's */
++		if (c && (own || (c->st && c->st->ss != st->ss)))
++			continue;
++		if (c)
++			memcpy(old, c->uuid, sizeof(old));
++		else if (m->container[0] == '/' ||
++			 !parse_uuid(m->container, old) ||
++			 same_uuid(old, new, 0))
++			continue;
++		if (!asked) {
++			content = st->ss->container_content(st, NULL);
++			running = map_by_uuid(&map, info->uuid) != NULL;
++			map_free(map);
++			asked = true;
++		}
++		if (holds_member(content, m->uuid, st->ss->swapuuid, running))
++			break;
++	}
++	sysfs_free(content);
++	if (!m)
++		return;
++	uuid_text(new, text);
++	pr_err("mdadm.conf names the container of %s by UUID %s, it has %s now: update mdadm.conf\n",
++	       m->devname ? m->devname : m->member, uuid_text(old, buf), text);
++	for (m = list; m; m = m->next)
++		if (m->container && m->member && m->container[0] != '/' &&
++		    parse_uuid(m->container, uuid) && same_uuid(uuid, old, 0)) {
++			free(m->container);
++			m->container = xstrdup(text);
++		}
++	if (c)
++		memcpy(c->uuid, new, sizeof(new));
++}
++
+ struct mddev_ident *conf_match(struct supertype *st,
+ 			       struct mdinfo *info,
+ 			       char *devname,
+ 			       int verbose, int *rvp)
+ {
+ 	struct mddev_ident *array_list, *match;
++
++	conf_follow_container(st, info);
+ 	array_list = conf_get_ident(NULL);
+ 	match = NULL;
+ 	for (; array_list; array_list = array_list->next) {
+diff --git a/mdadm.conf.5.in b/mdadm.conf.5.in
+index 28695805..9b33e794 100644
+--- a/mdadm.conf.5.in
++++ b/mdadm.conf.5.in
+@@ -207,6 +207,13 @@ recognised for comparability with the output of
+ Specify that this array is a member array of some container.  The
+ value given can be either a path name in /dev, or a UUID of the
+ container array.
++The UUID of an
++.B amd
++container comes from its disks and changes when the disk it came from
++leaves it: a container whose UUID no line has is still found by its
++members, when a line gives the UUID of one of them.
++.I mdadm
++then says to update the UUID in this file.
+ 
+ .TP
+ .B member=
+diff --git a/mdadm.h b/mdadm.h
+index 4c408be0..58b9a302 100644
+--- a/mdadm.h
++++ b/mdadm.h
+@@ -1681,6 +1681,7 @@ extern struct mddev_ident *conf_match(struct supertype *st,
+ 				      struct mdinfo *info,
+ 				      char *devname,
+ 				      int verbose, int *rvp);
++extern void conf_follow_container(struct supertype *st, struct mdinfo *info);
+ 
+ extern void free_line(char *line);
+ extern int match_oneof(char *devices, char *devname);
+-- 
+2.47.3
+

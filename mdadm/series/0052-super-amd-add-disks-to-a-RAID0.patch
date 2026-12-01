@@ -1,7 +1,7 @@
-From d7a690e4ca3550d35e6bcc85fd632d4aaa8de410 Mon Sep 17 00:00:00 2001
+From e56eceed7e4c38ae0f840df189ca49353242c3e4 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:54:17 +0500
-Subject: [PATCH 52/62] super-amd: add disks to a RAID0
+Subject: [PATCH 052/145] super-amd: add disks to a RAID0
 
 mdadm --grow <RAID0> --raid-devices=N is recorded as the AMD driver
 records the migration (rcadm -T -r0): the volume's LD with NORMAL, its

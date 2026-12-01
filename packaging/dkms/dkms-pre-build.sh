@@ -9,9 +9,10 @@ fail() {
 	exit 1
 }
 grep -qs '^CONFIG_BLK_DEV_MD=m' "$kdir/.config" || fail "md is not built as a module"
-# "bases": "<regex of kernel versions> <directory>", the version being kver up to its first "-"
-base=$(awk -v v="${kver%%-*}" 'v ~ "^(" $1 ")$" { print $2; exit }' bases)
-[ -n "$base" ] && [ -d "$base" ] || fail "no drivers/md sources for Linux ${kver%%-*}"
+# "bases": "<regex of kernel versions> <directory>", the version being kver up to its first "-" or "+"
+# (Debian: 7.3.4+deb13-amd64)
+base=$(awk -v v="${kver%%[-+]*}" 'v ~ "^(" $1 ")$" { print $2; exit }' bases)
+[ -n "$base" ] && [ -d "$base" ] || fail "no drivers/md sources for Linux ${kver%%[-+]*}"
 cp "$base"/* . || fail "cannot copy the sources of $base"
 # Headers of some kernels (Arch, CachyOS) carry drivers/md/*.h: they must match ours.
 for h in md.h md-bitmap.h md-cluster.h; do

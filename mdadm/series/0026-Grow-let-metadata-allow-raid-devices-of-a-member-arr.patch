@@ -1,7 +1,7 @@
-From 2bdf498b9699c01e1dee0709b8248fb8c7efe322 Mon Sep 17 00:00:00 2001
+From af38fe743d7923f53f7689c32048d1535585343a Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:56 +0500
-Subject: [PATCH 26/62] Grow: let metadata allow --raid-devices of a member
+Subject: [PATCH 026/145] Grow: let metadata allow --raid-devices of a member
  array
 
 Commit 20e114e334ed ("Grow: block -n on external volumes.") refused
@@ -95,10 +95,10 @@ index aaa364b1..290d0c95 100644
  		/* Impose these changes on a single array.  First
  		 * check that the metadata is OK with the change.
 diff --git a/mdadm.h b/mdadm.h
-index e51d0003..176f50d8 100644
+index 46044454..3c7c8826 100644
 --- a/mdadm.h
 +++ b/mdadm.h
-@@ -1269,6 +1269,12 @@ extern struct superswitch {
+@@ -1272,6 +1272,12 @@ extern struct superswitch {
  
  	int swapuuid; /* true if uuid is bigending rather than hostendian */
  	int external;

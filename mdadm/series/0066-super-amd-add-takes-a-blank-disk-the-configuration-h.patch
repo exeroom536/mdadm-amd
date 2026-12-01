@@ -1,0 +1,342 @@
+From b7be8951765efa7d97930b5e2aeab58c6c2fb022 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 15:06:02 +0500
+Subject: [PATCH 066/145] super-amd: --add takes a blank disk the configuration
+ has as a non-RAID one
+
+The AMD driver for Windows (rcraid.sys 9.3.3.218) records every disk
+with no RAIDCore label at boot as a NOT_INITIALIZE PD with a Legacy LD
+over the whole disk - a disk mdadm freed (--remove, --zero-superblock)
+too - and the AMD driver types such a disk NOT_INITIALIZE or LEGACY by
+its LBA 0 (rcblob RC_ReadMBR, RC_CheckLegacyDevice).  mdadm --add
+refused such a disk ("initialize it in the BIOS RAID menu or with
+rcadm -M -id first"), so a disk once seen by Windows could not be
+brought back from Linux.
+
+Take it as Initialize does (rcadm -M -id; rcblob RC_InitializeDevice):
+the PD record is kept (DeviceID = hash of the serial number), becomes
+a RAIDCore disk and a global hot spare, and its Legacy LD goes
+(amd_drop_legacy_of).  Only blank, --force or not: the OS sees a Legacy
+disk through that LD, so anything on it is the user's - no partition
+table (a boot signature with no partitions counts now: an empty table
+or the boot sector of NTFS/FAT/exFAT over the whole disk), no file
+system or volume mdadm knows, and no metadata of another RAID array
+(guess_super_type, on a disk with no AMD label: amd_add_holds_data
+checks it for any new disk now, as Create's check_raid).  A disk with
+a RAIDCore label whose PD is not a RAIDCore disk is still refused: its
+label lies in the data of a Legacy disk.
+
+mdadm waits for the PD to be a RAIDCore disk (amd_has_pd), and zeroes
+the end of an added disk that is in no volume, as Initialize does: a
+backup GPT left there would bring a partition table back.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  |   9 ++++
+ super-amd.c | 136 ++++++++++++++++++++++++++++++++++------------------
+ 2 files changed, 98 insertions(+), 47 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index 749ee721..eaf15b74 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -447,6 +447,15 @@ becomes an AMD global hot spare, as with the firmware menu's Assign Global
+ Hot Spare.  mdmon records the new disk, so it must be running for the
+ container: it is started with a RAID1, RAID10, RAID5 or RAIDABLE volume,
+ not with RAID0 and Volume ones.
++A disk with a partition table is refused; a new disk with a file system,
++LVM, LUKS or RAID metadata that mdadm knows is taken only with
++.BR \-\-force .
++A disk that the configuration records as a non-RAID (not initialized or
++Legacy) disk, as the AMD Windows driver records every new disk at boot,
++is taken only if it has none of these,
++.B \-\-force
++or not: it becomes a RAID disk and its Legacy array is dropped, as
++Initialize of the AMD tools does.
+ A volume is created on all its disks:
+ .B missing
+ is refused, as with IMSM.
+diff --git a/super-amd.c b/super-amd.c
+index 9e6a58ea..5e404a56 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -7277,8 +7277,10 @@ static int amd_pick_disk(struct supertype *st, char *subdev, int whole,
+ /*
+  * A partition table on @fd (read into @buf, a sector) other than the MBR
+  * AMD writes - one 0x82 partition, the first, from 0x3F - or a GPT: a
+- * Legacy disk has no RAIDCore label, its partitions tell it.  -1 if LBA 0
+- * cannot be read.
++ * Legacy disk has no RAIDCore label, its partitions tell it.  A boot
++ * signature with no partitions counts too: an empty table, or the boot
++ * sector of a file system over the whole disk (NTFS, FAT, exFAT - which
++ * check_fs_magic does not know).  -1 if LBA 0 cannot be read.
+  */
+ static int amd_foreign_table(int fd, void *buf)
+ {
+@@ -7288,12 +7290,11 @@ static int amd_foreign_table(int fd, void *buf)
+ 	if (amd_read(fd, 0, buf, AMD_SECTOR) != 0)
+ 		return -1;
+ 	if (pt->magic == MBR_SIGNATURE_MAGIC)
+-		for (k = 0; k < MBR_PARTITIONS; k++) {
++		for (k = 0, table = 1; k < MBR_PARTITIONS; k++) {
+ 			const struct MBR_part_record *pe = &pt->parts[k];
+ 
+ 			if (pe->part_type == 0)
+ 				continue;
+-			table = 1;
+ 			/* any partition after the first makes it another table */
+ 			amd = k == 0 && pe->part_type == AMD_MBR_TYPE &&
+ 			      __le32_to_cpu(pe->first_sect_lba) == AMD_MBR_START;
+@@ -7309,18 +7310,22 @@ static int amd_foreign_table(int fd, void *buf)
+  * its first and last 20 MiB.  What mdadm can tell holds data is refused
+  * unless --force, as Create asks before it goes on: a file system or volume
+  * it knows on the whole disk (check_ext2, check_reiser, check_fs_magic -
+- * they say what they found), or a member of a volume of another AMD RAID
+- * configuration.  A volume of @super is no reason: its member comes back
+- * (the AMD driver dropped the PD of a disk it ran without).
++ * they say what they found), the metadata of another RAID array (as
++ * check_raid sees it; on a disk with no AMD label), or a member of a volume
++ * of another AMD RAID configuration.  A volume of @super is no reason: its
++ * member comes back (the AMD driver dropped the PD of a disk it ran
++ * without).  @undo ends the refusal: how to take the disk all the same.
+  */
+-static int amd_add_holds_data(struct amd_super *super, int fd, char *subdev)
++static int amd_add_holds_data(struct amd_super *super, int fd, char *subdev,
++			      const char *undo)
+ {
++	struct supertype *raid = NULL;
+ 	struct amd_super *other;
+ 	int vol, foreign = 0;
+ 
+ 	if (check_ext2(fd, subdev) | check_reiser(fd, subdev) |
+ 	    check_fs_magic(fd, subdev)) {
+-		cont_err("not adding %s: --force wipes it\n", subdev);
++		cont_err("not adding %s: %s\n", subdev, undo);
+ 		return 1;
+ 	}
+ 	other = amd_new_super();
+@@ -7331,10 +7336,18 @@ static int amd_add_holds_data(struct amd_super *super, int fd, char *subdev)
+ 			foreign += amd_vol_has_disk(v, other->disks->device_id) &&
+ 				   !amd_ld_by_id(super, __le64_to_cpu(v->ld->id.id));
+ 		}
++	else
++		raid = guess_super_type(fd, guess_array);
+ 	amd_free(other);
+ 	if (foreign)
+-		pr_err("%s is a member of %d volume%s of another AMD RAID configuration: not adding it (--force wipes it)\n",
+-		       subdev, foreign, foreign == 1 ? "" : "s");
++		pr_err("%s is a member of %d volume%s of another AMD RAID configuration: not adding it (%s)\n",
++		       subdev, foreign, foreign == 1 ? "" : "s", undo);
++	if (raid && raid->ss != &super_amd) {
++		pr_err("%s appears to be part of a raid array (%s metadata): not adding it (%s)\n",
++		       subdev, raid->ss->name, undo);
++		foreign = 1;
++	}
++	free(raid);
+ 	return foreign;
+ }
+ 
+@@ -7348,15 +7361,16 @@ static dev_t amd_add_rdev;
+ /*
+  * mdadm --add of @subdev to the container, before Manage wipes the disk
+  * (Kill) and hands it to add_to_super_amd blank.  mdmon records the disk,
+- * so it must run.  A Legacy disk holds data: never - nor a disk we cannot
+- * read to tell.  A disk of this configuration keeps its DeviceID (a member
+- * failed on errors given back).
++ * so it must run.  A disk the configuration has as a non-RAID one: only
++ * blank, and never with a RAIDCore label (a Legacy disk holding data) -
++ * nor a disk we cannot read to tell.  A disk of this configuration keeps
++ * its DeviceID (a member failed on errors given back).
+  */
+ static int amd_check_add(struct supertype *st, char *subdev)
+ {
+ 	struct amd_super *super = st->sb;
+ 	struct amd_metadata *md = amd_alloc(AMD_SECTOR);
+-	int fd = -1, i, rv = 0, table, relabel = 0;
++	int fd = -1, i, rv = 0, table, relabel = 0, nonraid = 0;
+ 	struct stat stb;
+ 
+ 	super->add_id = 0;
+@@ -7391,16 +7405,22 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ 	}
+ 	/*
+ 	 * No label, but the configuration has the disk (its DeviceID is the
+-	 * hash of its serial number).  As a non-RAID one: the AMD driver for
+-	 * Windows records a blank NVMe drive so, NOT_INITIALIZE with a Legacy
+-	 * LD of its own (rcadm -M -id turns the PD into a RAIDCore disk and
+-	 * drops that LD).  As a RAID disk: its label was wiped while its record
+-	 * stayed (we keep the PD of a disk that went away, amd_pd_states).  The
+-	 * BIOS menu takes such a disk back as it takes any New disk: Delete
+-	 * Array of the Non-RAID array it shows for it labels it Ready with the
+-	 * DeviceID of that record (MSI X870E, RAIDCoreDxe 9.3.3-00277).  So it
+-	 * is labelled again here with the DeviceID of its record, as a disk
+-	 * that kept its label is - not given another one and a second record.
++	 * hash of its serial number).  As a RAID disk: its label was wiped
++	 * while its record stayed (we keep the PD of a disk that went away,
++	 * amd_pd_states).  The BIOS menu takes such a disk back as it takes any
++	 * New disk: Delete Array of the Non-RAID array it shows for it labels
++	 * it Ready with the DeviceID of that record (MSI X870E, RAIDCoreDxe
++	 * 9.3.3-00277).  So it is labelled again here with the DeviceID of its
++	 * record, as a disk that kept its label is - not given another one and
++	 * a second record.
++	 * As a non-RAID one, NOT_INITIALIZE or LEGACY with a Legacy LD of its
++	 * own: the AMD driver for Windows records every disk with no label so
++	 * at boot (rcraid.sys 9.3.3.218, q26win), one we freed too, and types
++	 * it by its LBA 0 (rcblob RC_ReadMBR, RC_CheckLegacyDevice).  Taken as
++	 * Initialize takes it (rcadm -M -id: the PD becomes a RAIDCore disk,
++	 * the Legacy LD goes; amd_add_pd), but only blank: no partition table
++	 * (above) and nothing amd_add_holds_data finds, --force or not - the
++	 * OS sees a Legacy disk through that LD, any data on it is the user's.
+ 	 * Unless a disk of the container carries that DeviceID: then that one
+ 	 * is the disk recorded.
+ 	 */
+@@ -7409,12 +7429,6 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ 
+ 		i = amd_disk_serial(fd, sn) == 0 ?
+ 		    amd_pd_index(super, amd_serial_hash(sn)) : -1;
+-		if (i >= 0 &&
+-		    __le32_to_cpu(super->pd[i]->device_type) != AMD_DEV_RAIDCORE_DISK) {
+-			pr_err("%s is a non-RAID disk of the AMD RAID configuration (not initialized or Legacy): initialize it in the BIOS RAID menu or with rcadm -M -id first\n",
+-			       subdev);
+-			goto out;
+-		}
+ 		if (i >= 0) {
+ 			__u64 id = __le64_to_cpu(super->pd[i]->id.id);
+ 
+@@ -7425,12 +7439,19 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ 			}
+ 			super->add_id = id;
+ 			relabel = 1;
++			nonraid = __le32_to_cpu(super->pd[i]->device_type) !=
++				  AMD_DEV_RAIDCORE_DISK;
+ 		}
+ 	}
++	if (nonraid) {
++		if (amd_add_holds_data(super, fd, subdev,
++				       "a non-RAID disk of the AMD RAID configuration, wipe it first"))
++			goto out;
+ 	/* a wiped label may have been followed by new data */
+-	if ((!super->add_id || relabel) && !st->force &&
+-	    amd_add_holds_data(super, fd, subdev))
++	} else if ((!super->add_id || relabel) && !st->force &&
++		   amd_add_holds_data(super, fd, subdev, "--force wipes it")) {
+ 		goto out;
++	}
+ 	/* a disk new to the configuration takes one more PD record */
+ 	if (!super->add_id && super->npd >= AMD_MAX_PD) {
+ 		pr_err("the AMD RAID configuration has %d device records, as many as mdadm reads: not adding %s\n",
+@@ -7530,10 +7551,16 @@ static int amd_mdmon_recorded(struct supertype *st,
+ 	return amd_on_disks(st, recorded, arg);
+ }
+ 
+-/* amd_mdmon_recorded of --add: disk @id has a PD record */
++/*
++ * amd_mdmon_recorded of --add: disk @id has a PD record of a RAIDCore disk
++ * (a non-RAID one taken has become one)
++ */
+ static int amd_has_pd(struct amd_super *super, const void *id)
+ {
+-	return amd_pd_index(super, *(const __u64 *)id) >= 0;
++	int i = amd_pd_index(super, *(const __u64 *)id);
++
++	return i >= 0 && __le32_to_cpu(super->pd[i]->device_type) ==
++			 AMD_DEV_RAIDCORE_DISK;
+ }
+ 
+ /*
+@@ -7550,9 +7577,9 @@ static int amd_add_new(struct supertype *st, int fd, char *devname)
+ 	struct amd_update_disk *u;
+ 	unsigned long long dsize;
+ 	__u32 spare = AMD_SPARE_GLOBAL;
++	int rv, nonraid = 0, member = 0;
+ 	struct amd_disk d;
+ 	struct stat stb;
+-	int rv;
+ 
+ 	if (fd < 0 || !get_dev_size(fd, devname, &dsize) ||
+ 	    fstat(fd, &stb) != 0 || !S_ISBLK(stb.st_mode))
+@@ -7569,11 +7596,15 @@ static int amd_add_new(struct supertype *st, int fd, char *devname)
+ 
+ 		spare = i >= 0 ? __le32_to_cpu(super->pd[i]->spare_info) &
+ 				 AMD_SPARE_GLOBAL : 0;
++		nonraid = i >= 0 && __le32_to_cpu(super->pd[i]->device_type) !=
++				    AMD_DEV_RAIDCORE_DISK;
+ 		/* in no volume any more: a global spare (amd_add_pd) */
+-		if (!amd_disk_in_volumes(super, super->add_id))
++		member = amd_disk_in_volumes(super, super->add_id);
++		if (!member)
+ 			spare = AMD_SPARE_GLOBAL;
+ 	}
+-	if (amd_init_disk(&d, spare, super->add_id != 0) != 0) {
++	/* the end of a disk in no volume is zeroed, as Initialize does */
++	if (amd_init_disk(&d, spare, member) != 0) {
+ 		pr_err("%s: cannot initialize the disk\n", name);
+ 		return 1;
+ 	}
+@@ -7597,8 +7628,10 @@ static int amd_add_new(struct supertype *st, int fd, char *devname)
+ 	if (!super->add_id && d.device_id < super->container_id)
+ 		amd_new_container_uuid(st, d.device_id, name);
+ 	if (st->verbose >= 0) {
+-		if (super->add_id &&
+-		    !amd_disk_in_volumes(super, super->add_id))
++		if (nonraid)
++			pr_err("%s: a non-RAID disk of the AMD RAID configuration, initialized as an AMD global hot spare\n",
++			       name);
++		else if (super->add_id && !member)
+ 			pr_err("%s: dropped from its volumes, added back as an AMD global hot spare\n",
+ 			       name);
+ 		else if (super->add_id)
+@@ -8796,8 +8829,10 @@ static void amd_give_back(struct amd_element *el, __u64 id)
+ /*
+  * Drop the Legacy LDs over disk @id, which mdadm --add has initialized:
+  * the BIOS menu records each blank disk with a PD and a Legacy LD over the
+- * whole disk at its first write (RAIDCoreDxe 9.3.3-00277, q26free), a
+- * disk whose label was wiped too, and the RAIDCore disk the disk is now
++ * whole disk at its first write (RAIDCoreDxe 9.3.3-00277, q26free), the
++ * AMD driver for Windows so at boot with a NOT_INITIALIZE PD (rcraid.sys
++ * 9.3.3.218, q26win), a disk whose label was wiped too, and the RAIDCore
++ * disk the disk is now
+  * would otherwise lie under a Legacy array - the BIOS and the AMD drivers
+  * would offer that to the OS.  As AMD's Initialize drops it (rcblob
+  * RC_InitializeDevice @00168810, the disk's Legacy LD deleted first).
+@@ -8847,6 +8882,15 @@ static void amd_add_pd(struct supertype *st, const struct amd_update_disk *u,
+ 	int vol, i;
+ 
+ 	if (u->known && amd_pd_index(super, u->id) >= 0) {
++		struct amd_pd *pd = super->pd[amd_pd_index(super, u->id)];
++
++		/*
++		 * A non-RAID record (NOT_INITIALIZE or LEGACY, amd_check_add)
++		 * is a RAIDCore disk now, as Initialize makes it (rcadm -M -id;
++		 * a disk with a label is one to the AMD driver, rcblob
++		 * RC_ReadMetaData); its Legacy LD goes below.
++		 */
++		pd->device_type = __cpu_to_le32(AMD_DEV_RAIDCORE_DISK);
+ 		/*
+ 		 * Its volumes dropped it (the AMD driver, back after running
+ 		 * without it, zeroes its elements; rcraid.sys 9.3.3.218):
+@@ -8854,8 +8898,6 @@ static void amd_add_pd(struct supertype *st, const struct amd_update_disk *u,
+ 		 * spare - rebuilt onto.
+ 		 */
+ 		if (!amd_disk_in_volumes(super, u->id)) {
+-			struct amd_pd *pd = super->pd[amd_pd_index(super, u->id)];
+-
+ 			pd->spare_info |= __cpu_to_le32(AMD_SPARE_GLOBAL);
+ 			dprintf("disk %016llx: in no volume, a global spare\n",
+ 				(unsigned long long)u->id);
+@@ -14612,9 +14654,9 @@ static void amd_apply_role(struct amd_super *super,
+  * PD NOT_INITIALIZE with SpareInfo 0 and clears the label; RAIDXpert2
+  * offers it for a disk in no volume only, and so does this.  Its dedicated
+  * spare entries go, and its PD record, as the AMD drivers drop the PD of a
+- * disk gone at their next start (rcraid, rcraid.sys): a NOT_INITIALIZE one
+- * would have mdadm --add refuse the disk (amd_check_add), and the BIOS
+- * records a blank disk anew anyway - with a Non-RAID array, which Delete
++ * disk gone at their next start (rcraid, rcraid.sys), and the BIOS and the
++ * AMD driver for Windows record a blank disk anew anyway (amd_check_add
++ * takes it back blank) - the menu with a Non-RAID array, which Delete
+  * Array turns into an initialized disk (RAIDCoreDxe 9.3.3-00277, q26free).
+  * 0, or -1 if it stays (said in the kernel log).
+  */
+-- 
+2.47.3
+

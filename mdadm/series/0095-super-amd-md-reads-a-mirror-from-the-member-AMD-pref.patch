@@ -1,0 +1,192 @@
+From 72d83b6e91f1e4201dfbda45e25ecf66e8973e1d Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 07:20:30 +0500
+Subject: [PATCH 095/145] super-amd: md reads a mirror from the member AMD
+ prefers (PreferReadElement)
+
+LD PreferReadElement N (+0xA4) has the AMD drivers read every mirror set
+of a RAID1 or RAID10 from its element N - 1, 0 from any (rcblob
+RC_MapMirrorRead; RC_SetPreferElement takes N up to SecondCount) - the
+SSD of a mirror of an SSD and an HDD.  It was kept as it was but not
+used.  The members AMD does not read from are now write-mostly to md, as
+the volume is assembled and as mdmon rebuilds onto a spare or adds the
+mirrors of a RAID0: md raid1 reads from the same disk as the AMD drivers
+(md raid10 reads from all alike, Linux 6.12).  The field goes on with
+the LD through every transform: mdmon copies the LD whole into the one a
+transform makes, as the AMD driver does.
+
+mdadm --create --write-mostly records it: the members given it must be
+the second ones of all mirror pairs, or the first ones (the volumes mdadm
+creates have two mirrors); others are refused.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 82 +++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 82 insertions(+)
+
+diff --git a/super-amd.c b/super-amd.c
+index 48cb22eb..4565220e 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -739,6 +739,7 @@ struct amd_super {
+ 	struct amd_disk *cur_disk;	/* the disk add_to_super took last */
+ 	int new_vol;		/* the volume being created, or -1 */
+ 	int add_slot;		/* its member add_to_super was given last, or -1 */
++	unsigned int new_plain;	/* mirror places of its members not write-mostly */
+ 	struct amd_disk *layout[AMD_MAX_PD];	/* its disks, by slot */
+ 	int npick;		/* of them, given on the command line */
+ 	int fill;		/* no size asked: a Volume takes all the room of each disk */
+@@ -3731,6 +3732,42 @@ static int amd_vol_hidden(const struct amd_vol *v)
+ 	return !!(__le32_to_cpu(v->ld->attribute) & AMD_ATTR_HIDDEN);
+ }
+ 
++/*
++ * PreferReadElement N of a mirrored @ld: the AMD driver reads every mirror
++ * set from its element N - 1 (rcblob RC_MapMirrorRead @001547b0 - 0: by
++ * head position or in turn); RC_SetPreferElement @001666c0 takes N up to
++ * SecondCount.  0 if it reads from any.
++ */
++static __u32 amd_prefer_read(const struct amd_ld *ld, int level)
++{
++	__u32 n = __le32_to_cpu(ld->prefer_read_element);
++
++	if ((level != 1 && level != 10) ||
++	    n > __le32_to_cpu(ld->second_count))
++		return 0;
++	return n;
++}
++
++/*
++ * Is member @slot of @v write-mostly to md?  md reads a raid1 from the
++ * members that are not (Linux 6.12: raid10 reads from all alike), so the
++ * mirrors AMD does not prefer are: the volume reads in Linux from the disk
++ * it reads from under the AMD drivers - the SSD of an SSD and an HDD.  With
++ * the preferred one out of service both read from the others.
++ */
++static int amd_write_mostly(const struct amd_vol *v, int slot)
++{
++	__u32 n = amd_prefer_read(v->shape, v->level);
++
++	return n && slot % __le32_to_cpu(v->shape->second_count) != n - 1;
++}
++
++static void amd_set_write_mostly(const struct amd_vol *v, struct mdinfo *dev)
++{
++	if (amd_write_mostly(v, dev->disk.raid_disk))
++		dev->disk.state |= 1 << MD_DISK_WRITEMOSTLY;
++}
++
+ static void amd_fill_volume(struct amd_super *super, int vol,
+ 			    struct mdinfo *info)
+ {
+@@ -3995,6 +4032,7 @@ static void amd_getinfo_new_volume(struct supertype *st, struct mdinfo *info)
+ 		info->disk.major = d ? d->major : 0;
+ 		info->disk.minor = d ? d->minor : 0;
+ 		info->disk.state = (1 << MD_DISK_SYNC) | (1 << MD_DISK_ACTIVE);
++		amd_set_write_mostly(v, info);
+ 		info->data_offset = __le64_to_cpu(el->user_data.offset);
+ 		info->component_size = __le64_to_cpu(el->user_data.size);
+ 	}
+@@ -5644,6 +5682,7 @@ static void amd_volume_devs(struct amd_super *super, struct amd_vol *v,
+ 		dev = amd_member_info(super, el, d, i);
+ 		dev->disk.state = (1 << MD_DISK_SYNC) | (1 << MD_DISK_ACTIVE);
+ 		dev->recovery_start = MaxSector;
++		amd_set_write_mostly(v, dev);
+ 		*dtail = dev;
+ 		dtail = &dev->next;
+ 	}
+@@ -5694,6 +5733,7 @@ static void amd_volume_devs(struct amd_super *super, struct amd_vol *v,
+ 			continue;
+ 		*dtail = amd_member_info(super, el, d, i);
+ 		(*dtail)->recovery_start = amd_resume_point(super, v);
++		amd_set_write_mostly(v, *dtail);
+ 		dtail = &(*dtail)->next;
+ 	}
+ }
+@@ -8801,6 +8841,7 @@ static int amd_init_volume(struct amd_super *super, mdu_array_info_t *info,
+ 	super->new_vol = super->nvol - 1;
+ 	super->current_vol = super->new_vol;
+ 	super->add_slot = -1;
++	super->new_plain = 0;
+ 	return 1;
+ }
+ 
+@@ -9652,6 +9693,42 @@ out:
+ 	return rv;
+ }
+ 
++/*
++ * mdadm --create --write-mostly: member @slot of new volume @v is to be
++ * write-mostly (@wm) or not.  What AMD records is one preferred mirror of
++ * every pair (PreferReadElement, amd_write_mostly): write-mostly are the
++ * second members of all pairs, or the first ones (the volumes mdadm creates
++ * have two mirrors).  Recorded as the members come, in both copies of the
++ * LD; the first member that does not fit is refused.  The AMD driver too
++ * takes the field as it creates a volume (rcblob RC_CreateRaidArray).
++ */
++static int amd_new_write_mostly(struct amd_super *super, struct amd_vol *v,
++				int slot, int wm)
++{
++	__u32 n = __le32_to_cpu(v->ld->prefer_read_element);
++	int pos = slot % 2;
++
++	if (!wm && !n) {
++		super->new_plain |= 1 << pos;
++		return 0;
++	}
++	if ((v->level != 1 && v->level != 10) ||
++	    __le32_to_cpu(v->ld->second_count) != 2) {
++		pr_err("--write-mostly: only members of an AMD RAID1 or RAID10 can be (AMD reads them from one mirror of each pair)\n");
++		return 1;
++	}
++	if (!n)
++		n = (pos ^ 1) + 1;	/* the first write-mostly member */
++	if (wm == (pos == (int)n - 1) || (super->new_plain & ~(1 << (n - 1)))) {
++		pr_err("--write-mostly: AMD reads every mirror pair of a volume from the same member of it: give it to the second member of each pair, or to the first of each\n");
++		return 1;
++	}
++	v->ld->prefer_read_element = __cpu_to_le32(n);
++	if (v->link)
++		v->link->prefer_read_element = __cpu_to_le32(n);
++	return 0;
++}
++
+ static int add_to_super_amd(struct supertype *st, mdu_disk_info_t *dinfo,
+ 			    int fd, char *devname, unsigned long long data_offset)
+ {
+@@ -9679,6 +9756,7 @@ static int add_to_super_amd(struct supertype *st, mdu_disk_info_t *dinfo,
+ 	if (super && super->new_vol >= 0) {
+ 		/* a member of the volume being created: laid out already */
+ 		struct amd_vol *v = &super->vol[super->new_vol];
++		int wm = (dinfo->state & (1 << MD_DISK_WRITEMOSTLY)) != 0;
+ 
+ 		if (dinfo->raid_disk < 0 || dinfo->raid_disk >= v->nel) {
+ 			pr_err("a new AMD RAID volume takes no spares: add them to the container (global hot spares) or to the volume with --add-spare (dedicated ones)\n");
+@@ -9698,6 +9776,8 @@ static int add_to_super_amd(struct supertype *st, mdu_disk_info_t *dinfo,
+ 				return 1;
+ 			}
+ 		}
++		if (amd_new_write_mostly(super, v, dinfo->raid_disk, wm))
++			return 1;
+ 		super->add_slot = dinfo->raid_disk;
+ 		return 0;
+ 	}
+@@ -16314,6 +16394,7 @@ static int amd_activate_mirrors(struct amd_super *super,
+ 		last->data_offset = __le64_to_cpu(el->user_data.offset);
+ 		last->component_size = a->info.component_size;
+ 		last->container_member = a->info.container_member;
++		amd_set_write_mostly(v, last);
+ 		n++;
+ 	}
+ 	return n;
+@@ -16411,6 +16492,7 @@ static int amd_activate_spare(struct amd_super *super,
+ 	di->data_offset = __le64_to_cpu(el.user_data.offset);
+ 	di->component_size = a->info.component_size;
+ 	di->container_member = a->info.container_member;
++	amd_set_write_mostly(v, di);
+ 
+ 	u->type = AMD_UPDATE_SPARE;
+ 	u->vol = a->info.container_member;
+-- 
+2.47.3
+

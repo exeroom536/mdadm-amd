@@ -1,0 +1,48 @@
+From 62ed98d256b28de78b6987712661dae4905f2ca4 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 04:21:58 +0500
+Subject: [PATCH 103/145] Assemble: a RAID0 or linear member array marked '-'
+ starts read-only
+
+A metadata handler marks a member array it cannot record changes of
+with a leading '-' in its version (external:-<container>/<n>): mdmon
+then leaves the array alone, and a redundant array, which Assemble
+starts read-only for mdmon to make writable, stays read-only.  A RAID0,
+linear or multipath array has no mdmon: Assemble starts it active, and
+it runs read-write all the same.
+
+super-amd marks so a RAID0 or Volume the AMD driver was zeroing: the
+driver goes on zeroing it from where it got to, over what Linux wrote.
+Start such an array read-only, as -o would.  No handler but super-amd
+sets the '-'.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Assemble.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/Assemble.c b/Assemble.c
+index 0e5968a8..b9c8d6f7 100644
+--- a/Assemble.c
++++ b/Assemble.c
+@@ -2360,8 +2360,16 @@ int assemble_container_content(struct supertype *st, int mdfd,
+ 		case LEVEL_LINEAR:
+ 		case LEVEL_MULTIPATH:
+ 		case 0:
++			/*
++			 * A leading '-' in the member's version: the metadata
++			 * handler cannot record what md would do with it, and
++			 * mdmon leaves such an array read-only.  None runs
++			 * these levels: start it read-only here.
++			 */
+ 			err = sysfs_set_str(content, NULL, "array_state",
+-					    c->readonly ? "readonly" : "active");
++					    c->readonly ||
++					    content->text_version[0] == '-' ?
++					    "readonly" : "active");
+ 			break;
+ 		default:
+ 			err = sysfs_set_str(content, NULL, "array_state",
+-- 
+2.47.3
+

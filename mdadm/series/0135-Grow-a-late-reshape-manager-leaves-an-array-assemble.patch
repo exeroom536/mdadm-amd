@@ -1,0 +1,359 @@
+From e61cd903ddfa891a45e84044bc2f9e5d2e1951da Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 22:04:26 +0500
+Subject: [PATCH 135/145] Grow: a late reshape manager leaves an array
+ assembled again alone
+
+The child of --grow that manages a reshape may get to the array long
+after the reshape was started: a delay of the scheduler, SIGSTOP, a wait
+for md (the delayed loop, a second now), a slow mdmon.  By then the
+array may have been stopped and assembled again under its name (-I, -A),
+with another mdadm going on with the reshape (Grow_continue()).  md
+knows the array by its name only, and so did the late child: it ran
+->manage_reshape() on the new array with the metadata of the one that
+was (AMD in a VM: suspend_lo/hi, sync_max and the transform log moved
+region by region for 10 s; the manager of the new array gave up after),
+or abort_reshape() on it and unfroze the container - the array assembled
+again is frozen for its own manager.
+
+md has no number for an incarnation of an array, and its md directory may
+outlive a stop (md_mod legacy_async_del_gendisk keeps the mddev that
+new_array made: a sysfs file of the array opened before reads on after
+the array is assembled again).  The directories of the members, md/dev-*,
+go as the members leave the array, though, and an array assembled again
+has new ones: an old one's file reads no more (ENODEV).  So the child
+opens the "state" files of the members while it still holds the array
+open - it cannot stop meanwhile -, and an array none of whose members
+are in it any more is not the one it reshapes:
+- reshape_array(): no ->manage_reshape() or child_monitor(); back -
+  under its name, or as the same subarray of the container -, the array
+  is left alone: no abort_reshape(), no unfreeze, nor anything after
+  wait_reshape() (metadata reload, array_size, the level).  Not back, it
+  ends as before, as on a stop while it managed the reshape;
+- the level set after a reshape that moved data_offset: not on another
+  array of that name;
+- reshape_container(): the container held so as well - stopped meanwhile,
+  its arrays, one of the same subarray too, are not this reshape's, nor
+  is it unfrozen.
+The members go to ->manage_reshape() in struct reshape, for its own loop.
+
+A reshape child of a member array holds its container open (O_EXCL, from
+Grow_reshape()), so it is the array that can be stopped and assembled
+again, in that container; the child of reshape_container() holds none.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Grow.c  | 104 ++++++++++++++++++++++++++++++++++++++++++++++++++++++--
+ mdadm.h |   4 +++
+ sysfs.c |  67 ++++++++++++++++++++++++++++++++++++
+ 3 files changed, 172 insertions(+), 3 deletions(-)
+
+diff --git a/Grow.c b/Grow.c
+index f9c7a821..2993cdb8 100644
+--- a/Grow.c
++++ b/Grow.c
+@@ -3461,6 +3461,53 @@ static bool reshape_is_complete(struct mdinfo *info)
+ 	return str_is_none(buf);
+ }
+ 
++/*
++ * An array runs under @devnm: one of its members reads
++ * (sysfs_members_still_in()) - not so one that stops, its members unbound
++ * before it is cleared (md.c do_md_stop(): export_array(), md_clean()) and
++ * in /proc/mdstat meanwhile.
++ */
++static bool array_runs(char *devnm)
++{
++	struct mdinfo *sra = sysfs_read(-1, devnm, GET_DEVS);
++	int *members = sra ? sysfs_open_members(sra) : NULL;
++	bool runs = members && sysfs_members_still_in(members);
++
++	sysfs_close_members(members);
++	sysfs_free(sra);
++	return runs;
++}
++
++/*
++ * The reshape_array() child may get to the array long after the reshape was
++ * started - a delay of the scheduler, SIGSTOP, a wait for md -, and find it
++ * stopped meanwhile: none of its members are in it any more
++ * (sysfs_members_still_in()).  Assembled again - under its name, or as the
++ * same subarray of the container -, the array has another mdadm going on with
++ * its reshape (Grow_continue()), and this one, with the metadata of the array
++ * that was (@st), must leave it alone: md knows it by its name only.  Not
++ * back, the child ends as it did before: as on a stop while it managed the
++ * reshape.  True if the array is back.
++ */
++static bool reshape_array_replaced(struct reshape *reshape, char *container,
++				   struct mdinfo *info, struct mdinfo *sra)
++{
++	char *subarray = container ? strchr(info->text_version + 1, '/') : NULL;
++	struct mdstat_ent *mds = NULL;
++	bool back;
++
++	if (sysfs_members_still_in(reshape->members))
++		return false;
++	if (subarray)
++		mds = mdstat_by_subdev(subarray + 1, container);
++	back = array_runs(sra->sys_name) || (mds && array_runs(mds->devnm));
++	free_mdstat(mds);
++	if (back)
++		pr_err("%s was stopped and assembled again meanwhile: its reshape is left to the mdadm that assembled it\n",
++		       sra->sys_name);
++	return back;
++}
++
+ static int reshape_array(char *container, int fd, char *devname,
+ 			 struct supertype *st, struct mdinfo *info,
+ 			 int force, struct mddev_dev *devlist,
+@@ -3902,9 +3949,17 @@ static int reshape_array(char *container, int fd, char *devname,
+ 			map_fork();
+ 			break;
+ 		}
++		/*
++		 * Stopped as md reshapes it, the name may be another array's
++		 * by then (reshape_array_replaced()): not this one's level.
++		 */
++		reshape.members = sysfs_open_members(sra);
+ 		close(fd);
+ 		wait_reshape(sra);
+-		fd = open_dev(sra->sys_name);
++		fd = -1;
++		if (sysfs_members_still_in(reshape.members))
++			fd = open_dev(sra->sys_name);
++		sysfs_close_members(reshape.members);
+ 		if (fd >= 0)
+ 			impose_level(fd, info->new_level, devname, verbose);
+ 		return 0;
+@@ -4037,6 +4092,11 @@ started:
+ 		return 0;
+ 	}
+ 
++	/*
++	 * Held open (fd), the array cannot stop: its members now are those of
++	 * the array this child reshapes, however late it gets to it.
++	 */
++	reshape.members = sysfs_open_members(sra);
+ 	/* Close unused file descriptor in the forked process */
+ 	close_fd(&fd);
+ 
+@@ -4089,7 +4149,10 @@ started:
+ 
+ 	if (check_env("MDADM_GROW_VERIFY"))
+ 		fd = open(devname, O_RDONLY | O_DIRECT);
+-	if (st->ss->external) {
++	if (!sysfs_members_still_in(reshape.members)) {
++		/* stopped meanwhile: assembled again or not, see below */
++		done = 0;
++	} else if (st->ss->external) {
+ 		/* metadata handler takes it from here */
+ 		done = st->ss->manage_reshape(
+ 			fd, sra, &reshape, st, blocks,
+@@ -4120,6 +4183,8 @@ started:
+ 		unlink(backup_file);
+ 	}
+ 	if (!done) {
++		if (reshape_array_replaced(&reshape, container, info, sra))
++			goto replaced;
+ 		abort_reshape(sra);
+ 		goto out;
+ 	}
+@@ -4135,6 +4200,8 @@ started:
+ 		exit(0);
+ 	}
+ 	wait_reshape(sra);
++	if (reshape_array_replaced(&reshape, container, info, sra))
++		goto replaced;
+ 
+ 	if (st->ss->external) {
+ 		/* Re-load the metadata as much could have changed */
+@@ -4166,12 +4233,21 @@ started:
+ 			st->update_tail = NULL;
+ 	}
+ out:
++	sysfs_close_members(reshape.members);
+ 	sysfs_free(sra);
+ 	if (forked)
+ 		return 0;
+ 	unfreeze(st);
+ 	exit(0);
+ 
++replaced:
++	/* nor unfrozen: the array back is frozen for its own mdadm */
++	sysfs_close_members(reshape.members);
++	sysfs_free(sra);
++	if (forked)
++		return 1;
++	exit(0);
++
+ release:
+ 	if (backup_created && !reshape_started) {
+ 		close_fd(backup_fdp);
+@@ -4205,9 +4281,10 @@ int reshape_container(char *container, char *devname,
+ 		      struct context *c,
+ 		      int forked, int restart)
+ {
+-	struct mdinfo *cc = NULL;
++	struct mdinfo *cc = NULL, *sra;
+ 	int rv = restart;
+ 	char last_devnm[32] = "";
++	int *members = NULL;
+ 
+ 	/* component_size is not meaningful for a container */
+ 	if (!restart && reshape_super_non_size(st, devname, info, c)) {
+@@ -4221,10 +4298,22 @@ int reshape_container(char *container, char *devname,
+ 	 */
+ 	ping_monitor(container);
+ 
++	/*
++	 * The container as it is now, for the child, however late it gets to
++	 * it: stopped and assembled again meanwhile (sysfs_members_still_in()),
++	 * its arrays - one of the same subarray too - are not this reshape's,
++	 * nor is the container unfrozen.
++	 */
++	sra = sysfs_read(-1, container, GET_DEVS);
++	if (sra)
++		members = sysfs_open_members(sra);
++	sysfs_free(sra);
++
+ 	switch (handle_forking(forked, container)) {
+ 	default: /* Unused, only to satisfy compiler. */
+ 	case MDADM_STATUS_ERROR: /* error */
+ 		perror("Cannot fork to complete reshape\n");
++		sysfs_close_members(members);
+ 		unfreeze(st);
+ 		return 1;
+ 	case MDADM_STATUS_FORKED: /* child */
+@@ -4232,6 +4321,7 @@ int reshape_container(char *container, char *devname,
+ 		map_fork();
+ 		break;
+ 	case MDADM_STATUS_SUCCESS: /* parent */
++		sysfs_close_members(members);
+ 		printf("%s: multi-array reshape continues in background\n", Name);
+ 		return 0;
+ 	}
+@@ -4260,6 +4350,13 @@ int reshape_container(char *container, char *devname,
+ 		dev_t devid;
+ 
+ 		sysfs_free(cc);
++		cc = NULL;
++		if (!sysfs_members_still_in(members)) {
++			pr_err("%s was stopped meanwhile: its reshape is left to the mdadm that assembles it again\n",
++			       container);
++			rv = 1;
++			break;
++		}
+ 
+ 		cc = st->ss->container_content(st, NULL);
+ 
+@@ -4353,6 +4450,7 @@ int reshape_container(char *container, char *devname,
+ 	}
+ 	if (!rv)
+ 		unfreeze(st);
++	sysfs_close_members(members);
+ 	sysfs_free(cc);
+ 	exit(0);
+ }
+diff --git a/mdadm.h b/mdadm.h
+index eb3cc22f..4c408be0 100644
+--- a/mdadm.h
++++ b/mdadm.h
+@@ -758,6 +758,9 @@ extern int sysfs_uevent(struct mdinfo *sra, char *event);
+ extern int sysfs_uevent_dev(dev_t dev, const char *event);
+ extern int sysfs_get_fd(struct mdinfo *sra, struct mdinfo *dev,
+ 			char *name);
++extern int *sysfs_open_members(struct mdinfo *sra);
++extern bool sysfs_members_still_in(int *fds);
++extern void sysfs_close_members(int *fds);
+ extern int sysfs_fd_get_ll(int fd, unsigned long long *val);
+ extern int sysfs_get_ll(struct mdinfo *sra, struct mdinfo *dev,
+ 			char *name, unsigned long long *val);
+@@ -900,6 +903,7 @@ struct reshape {
+ 	unsigned long long min_offset_change;
+ 	unsigned long long stripes; /* number of old stripes that comprise 'blocks'*/
+ 	unsigned long long new_size; /* New size of array in sectors */
++	int *members; /* of the array reshaped, sysfs_open_members() */
+ };
+ 
+ /**
+diff --git a/sysfs.c b/sysfs.c
+index 53cdb334..43a3ce2d 100644
+--- a/sysfs.c
++++ b/sysfs.c
+@@ -850,6 +850,73 @@ int sysfs_get_fd(struct mdinfo *sra, struct mdinfo *dev,
+ 	return fd;
+ }
+ 
++/**
++ * sysfs_open_members() - open the "state" file of each member of an array.
++ * @sra: the array, read with GET_DEVS.
++ *
++ * md has no number for an incarnation of an array: one stopped and assembled
++ * again under its name looks the same in sysfs - even its md directory may be
++ * the one it had (md_mod legacy_async_del_gendisk keeps the mddev of a stopped
++ * array that new_array made).  The directory of a member, md/dev-*, goes as
++ * the member leaves the array, though, and an array assembled again has new
++ * ones: a file opened in an old one reads no more (ENODEV).  Opened while the
++ * array is held open, so that it cannot stop meanwhile, these files tell later
++ * whether it is still the same array (sysfs_members_still_in()).
++ *
++ * Return: the descriptors, ended by -1; NULL if none could be opened.
++ */
++int *sysfs_open_members(struct mdinfo *sra)
++{
++	struct mdinfo *sd;
++	int *fds;
++	int n = 0;
++
++	for (sd = sra->devs; sd; sd = sd->next)
++		n++;
++	fds = xmalloc((n + 1) * sizeof(*fds));
++	n = 0;
++	for (sd = sra->devs; sd; sd = sd->next) {
++		fds[n] = sysfs_get_fd(sra, sd, "state");
++		if (is_fd_valid(fds[n]))
++			n++;
++	}
++	fds[n] = -1;
++	if (n == 0) {
++		free(fds);
++		return NULL;
++	}
++	return fds;
++}
++
++/**
++ * sysfs_members_still_in() - is one of the members opened still in the array?
++ * @fds: from sysfs_open_members().
++ *
++ * Members may leave a running array (failed, taken over), not all of them:
++ * none left, the array was stopped.  Without files (NULL) there is no telling:
++ * true, as if the same.
++ */
++bool sysfs_members_still_in(int *fds)
++{
++	char buf[SYSFS_MAX_BUF_SIZE];
++
++	if (!fds)
++		return true;
++	for (; is_fd_valid(*fds); fds++)
++		if (sysfs_fd_get_str(*fds, buf, sizeof(buf)) > 0)
++			return true;
++	return false;
++}
++
++void sysfs_close_members(int *fds)
++{
++	int *fd;
++
++	for (fd = fds; fd && is_fd_valid(*fd); fd++)
++		close(*fd);
++	free(fds);
++}
++
+ int sysfs_fd_get_ll(int fd, unsigned long long *val)
+ {
+ 	char buf[50];
+-- 
+2.47.3
+

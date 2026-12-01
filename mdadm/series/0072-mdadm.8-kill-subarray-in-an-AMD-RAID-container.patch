@@ -1,0 +1,31 @@
+From a1e3e31a9e62f1713e27f0961a383ab372d62f71 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 05:01:24 +0500
+Subject: [PATCH 072/145] mdadm.8: --kill-subarray in an AMD RAID container
+
+Any volume that is not running can be deleted now, the later ones going
+down a number with their md arrays (super-amd.c kill_subarray_amd).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index d54d9418..20431966 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -1808,6 +1808,10 @@ for completely
+ removing a superblock.  Note that some formats depend on the subarray
+ index for generating a UUID, this command will fail if it would change
+ the UUID of an active subarray.
++In an AMD RAID container any volume that is not running can be deleted,
++as with the AMD tools: the later volumes, and the md arrays running them,
++go down a subarray number; their UUIDs stay.  Not while one of them is
++being reshaped.
+ 
+ .TP
+ .B \-\-update\-subarray=
+-- 
+2.47.3
+

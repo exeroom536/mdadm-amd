@@ -1,0 +1,200 @@
+From a19e3a1b1e36aecee060b3be4a58d7b174993a5c Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 03:30:44 +0500
+Subject: [PATCH 102/145] super-amd: --write-zeroes for a new volume, as rcadm
+ -C -z
+
+--write-zeroes was refused for an AMD volume: Create zeroes
+[data_offset, size) of the disks it opens, and with the container given
+it opens none; a member's data start where its element says.  The AMD
+tools have the same as an option (rcadm -C -z, CREATE_ZERO).
+
+mdadm now zeroes the user data of each element itself, all members at
+once (zero_range_fork(), as Create does it for a native array; Ctrl-C
+stops it), and leaves Create nothing to zero.  The volume is recorded
+first, as one to initialize (CREATE_REDUNDANCY, as the BIOS menu
+creates it): zeroed before it is recorded, its extent could be that of a
+rebuild mdmon began meanwhile onto a global spare; cut short, it is a
+volume md and the AMD drivers initialize, never a NORMAL one over
+garbage.  Zeroed, md runs it in sync, and mdmon records the
+initialization done, as at the end of a resync.  A RAID0 or a Volume is
+zeroed too (there is nothing to keep in sync, the data are zeroes).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  |  7 ++++
+ super-amd.c | 92 ++++++++++++++++++++++++++++++++++++++++++++---------
+ 2 files changed, 84 insertions(+), 15 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index b5a5d382..d26fd8c5 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -493,6 +493,13 @@ A volume created in the container takes global hot spares as
+ members too (when no disks are named, only after the disks that are not
+ spares), and they are spares no more; a dedicated hot spare of another
+ volume is not taken.
++.B \-\-write\-zeroes
++zeroes the members of a new volume, as the AMD tools do when asked to
++zero it, and the volume is in sync from the start, with no resync: it is
++recorded as a volume to initialize, its members are zeroed on all disks at
++once (on an HDD, which cannot zero by itself, that takes as long as writing
++it whole), and mdmon then records it initialized.  Zeroing cut short (with
++Ctrl-C) leaves it in the container, to be initialized as it is assembled.
+ .IP
+ TRIM reaches a RAID1 or RAID10 volume only while every member reads
+ zeroes after it, and never a RAID5 volume, as with the AMD driver: mdmon
+diff --git a/super-amd.c b/super-amd.c
+index a7855f6a..6121f5c2 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -746,6 +746,7 @@ struct amd_super {
+ 	int whole;		/* it is a RAIDABLE: one whole disk free of volumes */
+ 	unsigned int new_mdbm;	/* --bitmap=internal: its md bitmap, sectors a bit */
+ 	bool new_mdbm_clean;	/* ... --assume-clean: no bit set */
++	bool new_zero;		/* --write-zeroes: mdadm zeroes its members */
+ };
+ 
+ static int amd_open_new(struct supertype *c, struct active_array *a, int inst);
+@@ -4015,8 +4016,11 @@ static void amd_getinfo_new_volume(struct supertype *st, struct mdinfo *info)
+ 	struct amd_super *super = st->sb;
+ 	struct amd_vol *v = &super->vol[super->current_vol];
+ 
+-	/* --create: md initializes it (CREATE_REDUNDANCY) */
+-	if (v->init_pending) {
++	/*
++	 * --create: md initializes it (CREATE_REDUNDANCY) - unless mdadm
++	 * zeroes it: zeroes are in sync (amd_zero_members)
++	 */
++	if (v->init_pending && !super->new_zero) {
+ 		info->array.state &= ~(1 << MD_SB_CLEAN);
+ 		info->resync_start = 0;
+ 	}
+@@ -8966,28 +8970,32 @@ static int init_super_amd(struct supertype *st, mdu_array_info_t *info,
+ 		       AMD_MAX_DEDICATED);
+ 		return 0;
+ 	}
+-	/*
+-	 * --write-zeroes: Create zeroes [st->data_offset, size) of the disks
+-	 * it opened and sets --assume-clean.  A member's data starts where its
+-	 * element says, and with the container given Create opens no disk:
+-	 * the volume would be recorded as initialized with nothing zeroed.
+-	 */
+-	if (s && s->write_zeroes) {
+-		pr_err("--write-zeroes is not supported for an AMD RAID volume: md initializes it\n");
+-		return 0;
+-	}
+ 	/* not cut short: the volume would come back under another name */
+ 	if (name && name[0] && !amd_name_ok(super, name, -1))
+ 		return 0;
+-	/* the shape's size: info->size is an int of KiB, short from 2 TiB a member */
++	/*
++	 * the shape's size: info->size is an int of KiB, short from 2 TiB a
++	 * member.  --write-zeroes (which sets --assume-clean): recorded as
++	 * one to initialize until zeroed (amd_zero_members).
++	 */
+ 	if (!amd_init_volume(super, info, s ? s->size : (unsigned int)info->size,
+-			     name, s && s->assume_clean)) {
++			     name, s && s->assume_clean && !s->write_zeroes)) {
+ 		pr_err("cannot lay out the new AMD RAID volume\n");
+ 		return 0;
+ 	}
+ 	if (s && s->btype != BitmapNone &&
+ 	    !amd_mdbm_possible(&super->vol[super->new_vol], s->btype))
+ 		return 0;
++	/*
++	 * Create zeroes [st->data_offset, size) of the disks it opened: a
++	 * member's data start where its element says, and with the container
++	 * given Create opens no disk.  mdadm zeroes the elements itself, and
++	 * Create is left nothing to do.
++	 */
++	if (s && s->write_zeroes) {
++		super->new_zero = 1;
++		s->write_zeroes = 0;
++	}
+ 	return 1;
+ }
+ 
+@@ -10087,6 +10095,51 @@ static void amd_stop_new_array(struct amd_super *super, int vol)
+ 	map_free(map);
+ }
+ 
++/*
++ * --write-zeroes: zero the user data of each member of new volume @v, all at
++ * once, as Create zeroes the disks of a native array (Ctrl-C stops it) - as
++ * rcadm -C -z has the AMD driver zero a new volume (CREATE_ZERO).  It is in
++ * the configuration already, as a volume to initialize (CREATE_REDUNDANCY,
++ * as the BIOS menu creates one): zeroed before it is recorded, its extent
++ * could be that of a rebuild mdmon began meanwhile onto a global spare
++ * (amd_create_update would not record the volume), and cut short it is
++ * left one md and the AMD drivers initialize.  Zeroed, md runs it in sync
++ * (amd_getinfo_new_volume), and mdmon records the initialization done.
++ */
++static int amd_zero_members(struct amd_super *super, const struct amd_vol *v)
++{
++	int pids[AMD_MAX_PD] = { 0 };
++	sigset_t set, old;
++	int i, rv = 0;
++
++	pr_info("zeroing the new volume: a disk that cannot zero by itself (an HDD) has every sector written, which takes long\n");
++	/* the children inherit them blocked, and unblock SIGINT */
++	sigemptyset(&set);
++	sigaddset(&set, SIGINT);
++	sigaddset(&set, SIGCHLD);
++	sigprocmask(SIG_BLOCK, &set, &old);
++	for (i = 0; i < v->nel && i < AMD_MAX_PD && rv == 0; i++) {
++		const struct amd_element *el = &v->el[i];
++		struct amd_disk *d = amd_find_disk(super, __le64_to_cpu(el->id.id));
++
++		if (!d || d->fd < 0) {
++			rv = 1;
++			break;
++		}
++		pids[i] = zero_range_fork(d->fd, amd_disk_name(d),
++				__le64_to_cpu(el->user_data.offset) * AMD_SECTOR,
++				__le64_to_cpu(el->user_data.size) * AMD_SECTOR);
++		if (pids[i] <= 0) {
++			pids[i] = 0;
++			rv = 1;
++		}
++	}
++	if (wait_for_zero_forks(pids, AMD_MAX_PD) != 0)
++		rv = 1;
++	sigprocmask(SIG_SETMASK, &old, NULL);
++	return rv;
++}
++
+ /*
+  * Create maps the new container right after init_super, before any disk:
+  * with no DeviceID yet its UUID is that of container_id 0.  Now that the
+@@ -10178,10 +10231,18 @@ static int write_init_super_amd(struct supertype *st)
+ 			amd_stop_new_array(super, super->new_vol);
+ 		/*
+ 		 * The volume is in the configuration: what follows does not
+-		 * undo it - a volume left without its md array would be.
++		 * undo it - a volume left without its md array would be.  Only
++		 * zeroing cut short stops the --create: the volume stays one
++		 * to initialize.
+ 		 */
+ 		if (rv == 0)
+ 			amd_label_members(super, v);
++		if (rv == 0 && super->new_zero && amd_zero_members(super, v) != 0) {
++			pr_err("subarray-%d stays in the AMD RAID configuration: md initializes it as it is assembled (a RAID0 or a Volume is zeroed only so far); --kill-subarray=%d deletes it\n",
++			       super->new_vol, super->new_vol);
++			amd_stop_new_array(super, super->new_vol);
++			rv = 1;
++		}
+ 		/*
+ 		 * All bits set: md initializes it all (none: --assume-clean).
+ 		 * Without it set_bitmap still tries, at the default chunk.
+@@ -10191,6 +10252,7 @@ static int write_init_super_amd(struct supertype *st)
+ 				  super->new_mdbm_clean ? 0 : 0xff) != 0)
+ 			pr_err("cannot write the md bitmap of the new volume\n");
+ 		super->new_mdbm = 0;
++		super->new_zero = 0;
+ 		super->new_vol = -1;
+ 		super->add_slot = -1;
+ 		super->npick = 0;
+-- 
+2.47.3
+

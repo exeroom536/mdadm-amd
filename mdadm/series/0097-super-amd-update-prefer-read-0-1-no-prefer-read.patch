@@ -1,0 +1,209 @@
+From efe753ebedf9f6916d51d1ba4981cff6afde6456 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 07:20:30 +0500
+Subject: [PATCH 097/145] super-amd: --update=prefer-read-0 / -1 /
+ no-prefer-read
+
+--update-subarray=N --update=prefer-read-0 or prefer-read-1 has the AMD
+drivers read every mirror pair of a RAID1 or RAID10 from its first or
+second member (PreferReadElement 1 or 2, in both copies of the LD),
+no-prefer-read from any (0).  As the AMD driver, it is refused while a
+transform of the volume runs (rcblob RC_SetPreferElement:
+DEVICE_IS_BUSY) - mdadm checks, and mdmon again as it records it.  For a
+running volume mdadm then sets write-mostly on md's members as assembly
+would (dev-N/state).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 116 +++++++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 110 insertions(+), 6 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 4565220e..477298af 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -13736,7 +13736,8 @@ static void amd_migrate_update(struct supertype *st,
+  * mdadm --update-subarray: the AMD driver's cache policy of a volume (LD
+  * Cache: read-ahead, write back - what the menu and RAIDXpert2 set, used by
+  * the Windows driver; md has no such cache), its Attribute bits (hidden,
+- * background scan) or its name (DevicePrivate).
++ * background scan), its name (DevicePrivate) or the mirror it is read from
++ * (PreferReadElement, amd_write_mostly).
+  */
+ struct amd_update_subarray {
+ 	int type;
+@@ -13746,8 +13747,19 @@ struct amd_update_subarray {
+ 	__u32 attr_set, attr_clear;
+ 	int rename;
+ 	char name[32];
++	__u32 prefer;		/* 1 + PreferReadElement to set, 0: as it is */
+ };
+ 
++/*
++ * The AMD driver changes PreferReadElement only of a volume with no
++ * transform (rcblob RC_SetPreferElement @001666c0: DEVICE_IS_BUSY): not
++ * while it is initialized, rebuilt, checked or migrated.
++ */
++static int amd_vol_transforming(const struct amd_vol *v)
++{
++	return v->link || v->ld->transform_type;
++}
++
+ static int amd_apply_subarray(struct amd_super *super,
+ 			      const struct amd_update_subarray *u)
+ {
+@@ -13759,6 +13771,8 @@ static int amd_apply_subarray(struct amd_super *super,
+ 		return 1;
+ 	ld[0] = super->vol[u->vol].ld;
+ 	ld[1] = super->vol[u->vol].link;	/* the copy a transform keeps */
++	if (u->prefer && amd_vol_transforming(&super->vol[u->vol]))
++		return 2;
+ 	for (i = 0; i < 2; i++) {
+ 		if (!ld[i])
+ 			continue;
+@@ -13771,6 +13785,8 @@ static int amd_apply_subarray(struct amd_super *super,
+ 			memset(ld[i]->name, 0, sizeof(ld[i]->name));
+ 			memcpy(ld[i]->name, u->name, sizeof(ld[i]->name) - 1);
+ 		}
++		if (u->prefer)
++			ld[i]->prefer_read_element = __cpu_to_le32(u->prefer - 1);
+ 	}
+ 	super->config_dirty = 1;
+ 	return 0;
+@@ -13791,7 +13807,69 @@ static int amd_subarray_recorded(struct amd_super *super, const void *arg)
+ 	       !(cache & u->cache_clear) &&
+ 	       (attr & u->attr_set) == u->attr_set && !(attr & u->attr_clear) &&
+ 	       (!u->rename ||
+-		memcmp(v->ld->name, u->name, sizeof(v->ld->name)) == 0);
++		memcmp(v->ld->name, u->name, sizeof(v->ld->name)) == 0) &&
++	       (!u->prefer ||
++		__le32_to_cpu(v->ld->prefer_read_element) == u->prefer - 1);
++}
++
++/*
++ * --update=prefer-read-0 / -1 / no-prefer-read of volume @vol: the AMD
++ * drivers read every mirror pair from its first or second member, or from
++ * any.  1 + PreferReadElement for amd_update_subarray, 0 if refused.
++ */
++static __u32 amd_prefer_update(struct amd_super *super, int vol,
++			       enum update_opt update)
++{
++	struct amd_vol *v = &super->vol[vol];
++	__u32 n = update == UOPT_NO_PREFER_READ ? 0 :
++		  1 + (update == UOPT_PREFER_READ_1);
++
++	if (n && ((v->level != 1 && v->level != 10) ||
++		  n > __le32_to_cpu(v->ld->second_count))) {
++		pr_err("subarray-%d has no mirror %u to read from: only an AMD RAID1 or RAID10 has\n",
++		       vol, n - 1);
++		return 0;
++	}
++	if (amd_vol_transforming(v)) {
++		pr_err("subarray-%d: AMD changes the mirror it reads from only with no task running (it is initialized, rebuilt, checked or migrated now): try again when it ends\n",
++		       vol);
++		return 0;
++	}
++	return 1 + n;
++}
++
++/*
++ * md reads running volume @vol (if it runs) as the AMD driver does: its
++ * members write-mostly as amd_write_mostly says, md takes that on the fly
++ * (dev-N/state, Documentation/admin-guide/md.rst).
++ */
++static int amd_md_write_mostly(struct supertype *st, int vol)
++{
++	struct amd_vol *v = &((struct amd_super *)st->sb)->vol[vol];
++	struct mdinfo *sra, *dev;
++	struct mdstat_ent *e;
++	char sub[16];
++	int rv = 0;
++
++	snprintf(sub, sizeof(sub), "%d", vol);
++	e = mdstat_by_subdev(sub, st->devnm);
++	if (!e)
++		return 0;
++	sra = sysfs_read(-1, e->devnm, GET_DEVS);
++	free_mdstat(e);
++	if (!sra)
++		return 1;
++	for (dev = sra->devs; dev; dev = dev->next) {
++		int wm;
++
++		if (dev->disk.raid_disk < 0)
++			continue;
++		wm = amd_write_mostly(v, dev->disk.raid_disk);
++		rv |= sysfs_set_str(sra, dev, "state",
++				    wm ? "writemostly" : "-writemostly");
++	}
++	sysfs_free(sra);
++	return rv;
+ }
+ 
+ /*
+@@ -13803,10 +13881,18 @@ static int amd_subarray_recorded(struct amd_super *super, const void *arg)
+ static void amd_subarray_update(struct supertype *st,
+ 				const struct amd_update_subarray *u)
+ {
+-	if ((u->attr_set & AMD_ATTR_HIDDEN) && amd_vol_array(st, u->vol))
++	if ((u->attr_set & AMD_ATTR_HIDDEN) && amd_vol_array(st, u->vol)) {
+ 		amd_kmsg("subarray-%d runs: not hidden", u->vol);
+-	else if (amd_apply_subarray(st->sb, u))
++		return;
++	}
++	switch (amd_apply_subarray(st->sb, u)) {
++	case 1:
+ 		amd_kmsg("cannot update the volume: it changed meanwhile");
++		break;
++	case 2:
++		amd_kmsg("cannot change the mirror a volume is read from: a task of it runs now");
++		break;
++	}
+ }
+ 
+ /*
+@@ -13906,6 +13992,13 @@ static int update_subarray_amd(struct supertype *st, char *subarray,
+ 	case UOPT_BITMAP:
+ 	case UOPT_NO_BITMAP:
+ 		return amd_update_mdbm(super, vol, update == UOPT_BITMAP);
++	case UOPT_PREFER_READ_0:
++	case UOPT_PREFER_READ_1:
++	case UOPT_NO_PREFER_READ:
++		u.prefer = amd_prefer_update(super, vol, update);
++		if (!u.prefer)
++			return 2;
++		break;
+ 	default:
+ 		pr_err("--update=%s is not supported for an AMD RAID volume\n",
+ 		       map_num_s(update_options, update));
+@@ -13922,14 +14015,25 @@ static int update_subarray_amd(struct supertype *st, char *subarray,
+ 		if (rv > 0)
+ 			pr_err("mdmon did not update subarray-%lu (see dmesg)\n",
+ 			       vol);
+-		return rv != 0 ? 2 : 0;
++		if (rv != 0)
++			return 2;
++		/* as mdmon has it now: what md is to read from */
++		if (u.prefer && amd_apply_subarray(super, &u) == 0 &&
++		    amd_md_write_mostly(st, vol) != 0) {
++			pr_err("subarray-%lu: md did not take the write-mostly members\n",
++			       vol);
++			return 2;
++		}
++		return 0;
+ 	}
+ 	/* no mdmon: this process writes it */
+ 	super->legacy_checked = 1;
+ 	if (amd_apply_subarray(super, &u))
+ 		return 2;
+ 	amd_repair_legacy(super, 1);	/* as -C does: see amd_repair_legacy */
+-	return amd_write_changed(super);
++	if (amd_write_changed(super) != 0)
++		return 2;
++	return u.prefer && amd_md_write_mostly(st, vol) != 0 ? 2 : 0;
+ }
+ 
+ /* Cut @size bytes at offset @at out of the LD section of the packet. */
+-- 
+2.47.3
+

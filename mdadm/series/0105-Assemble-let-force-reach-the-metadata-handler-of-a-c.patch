@@ -1,0 +1,55 @@
+From 903e17a48a28bb1ed69945935b3c6f9e6dc80f4d Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 02:31:57 +0500
+Subject: [PATCH 105/145] Assemble: let --force reach the metadata handler of a
+ container member
+
+The member arrays of a container are taken from container_content(),
+which knows only what the metadata records.  A member it records as
+failed is left out, and an array that cannot run without it is not
+started - by --force neither, which only marks a dirty degraded array
+clean (assemble_container_content()).  Native metadata has --force put
+the freshest of such devices back (the event counts); a handler can do
+the same only if it learns of --force.
+
+Set st->force from --force before select_devices() asks a container for
+its members, as Create and Manage set it for --create and --add.  No
+handler other than AMD's looks at it there.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Assemble.c | 1 +
+ mdadm.h    | 5 ++++-
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/Assemble.c b/Assemble.c
+index b9c8d6f7..d34ebe64 100644
+--- a/Assemble.c
++++ b/Assemble.c
+@@ -390,6 +390,7 @@ static int select_devices(struct mddev_dev *devlist,
+ 				pr_err("looking in container %s\n",
+ 				       devname);
+ 
++			tst->force = c->force;
+ 			members = tst->ss->container_content(tst, NULL);
+ 			for (content = members; content; content = content->next) {
+ 
+diff --git a/mdadm.h b/mdadm.h
+index 4d69327c..0e9dd845 100644
+--- a/mdadm.h
++++ b/mdadm.h
+@@ -1349,7 +1349,10 @@ struct supertype {
+ 			      */
+ 	int force;	/* --force with --create or --add: a metadata
+ 			 * handler may take a disk it would refuse, e.g. one
+-			 * its platform's firmware does not see.
++			 * its platform's firmware does not see.  With
++			 * --assemble of a container member: it may put
++			 * members its metadata has failed back into an
++			 * array that cannot run without them.
+ 			 */
+ 	int verbose;	/* of --add and --remove: a metadata handler
+ 			 * prints its notices unless it is < 0 (--quiet).
+-- 
+2.47.3
+

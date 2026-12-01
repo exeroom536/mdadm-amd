@@ -1,0 +1,55 @@
+From c5c08d0a90fd88d415d5d222537f32d7f4d07fba Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 07:32:07 +0500
+Subject: [PATCH 145/145] Assemble: follow a container of mdadm.conf by its
+ members
+
+mdadm -As matches the lines of mdadm.conf in select_devices() itself,
+not with conf_match(): the UUID of the container line against each
+device (ident_matches()), the container=<UUID> of a member line against
+the running container.  After the UUID of an AMD container moved, the
+first one matched no disk, the other no container, and nothing was
+assembled - the initramfs of Debian assembles with mdadm -As.
+
+Ask conf_follow_container() (previous patch) there before comparing:
+the lines naming the container by its old UUID then have the new one,
+and the container and its members are assembled under their names.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Assemble.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/Assemble.c b/Assemble.c
+index d34ebe64..6f08d86e 100644
+--- a/Assemble.c
++++ b/Assemble.c
+@@ -143,9 +143,13 @@ static int ident_matches(struct mddev_ident *ident,
+ 	if (ident->uuid_set && update != UOPT_UUID &&
+ 	    same_uuid(content->uuid, ident->uuid, tst->ss->swapuuid)==0 &&
+ 	    memcmp(content->uuid, uuid_zero, sizeof(int[4])) != 0) {
+-		if (devname)
+-			pr_err("%s has wrong uuid.\n", devname);
+-		return 0;
++		/* mdadm.conf may name a container by an old UUID */
++		conf_follow_container(tst, content);
++		if (!same_uuid(content->uuid, ident->uuid, tst->ss->swapuuid)) {
++			if (devname)
++				pr_err("%s has wrong uuid.\n", devname);
++			return 0;
++		}
+ 	}
+ 	if (ident->name[0] && update != UOPT_NAME &&
+ 	    name_matches(content->name, ident->name, homehost, require_homehost)==0) {
+@@ -375,6 +379,8 @@ static int select_devices(struct mddev_dev *devlist,
+ 
+ 				content = *contentp;
+ 				tst->ss->getinfo_super(tst, content, NULL);
++				/* by an old UUID, maybe: then it gets the new one */
++				conf_follow_container(tst, content);
+ 
+ 				if (!parse_uuid(ident->container, uuid) ||
+ 				    !same_uuid(content->uuid, uuid, tst->ss->swapuuid)) {
+-- 
+2.47.3
+

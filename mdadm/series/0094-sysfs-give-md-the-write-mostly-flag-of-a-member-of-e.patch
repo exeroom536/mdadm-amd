@@ -1,0 +1,44 @@
+From eed7f74c4026a8c57c842a0728f2ffbcf661944a Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 07:20:30 +0500
+Subject: [PATCH 094/145] sysfs: give md the write-mostly flag of a member of
+ external metadata
+
+For native metadata md takes WriteMostly with the member (ADD_NEW_DISK,
+from the state mdadm gives it).  sysfs_add_disk(), which adds the members
+of an array of external metadata, left it out: a handler had no way to
+have a member read as little as it can.  Write "writemostly" to the
+member's state when its mdinfo has MD_DISK_WRITEMOSTLY - after its slot:
+md clears the flag as it gives a slot to a member of an array not
+started yet (slot_store).  IMSM and DDF never set it (their
+getinfo_super and container_content set the state anew, Create's
+--write-mostly included), so nothing changes for them.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ sysfs.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/sysfs.c b/sysfs.c
+index 36f9d707..0bef6407 100644
+--- a/sysfs.c
++++ b/sysfs.c
+@@ -1090,6 +1090,15 @@ int sysfs_add_disk(struct mdinfo *sra, struct mdinfo *sd, int resume)
+ 			sysfs_set_str(sra, sd, "state", "insync");
+ 		if (sd->disk.raid_disk >= 0)
+ 			rv |= sysfs_set_num(sra, sd, "slot", sd->disk.raid_disk);
++		/*
++		 * WriteMostly, which ADD_NEW_DISK gives md from the state of
++		 * a native member: for external metadata the handler sets it
++		 * in the state of the member it lists.  After the slot: md
++		 * clears it as it gives a slot to a member of an array not
++		 * started yet (slot_store).
++		 */
++		if (sd->disk.state & (1 << MD_DISK_WRITEMOSTLY))
++			rv |= sysfs_set_str(sra, sd, "state", "writemostly");
+ 		if (resume)
+ 			sysfs_set_num(sra, sd, "recovery_start", sd->recovery_start);
+ 	}
+-- 
+2.47.3
+

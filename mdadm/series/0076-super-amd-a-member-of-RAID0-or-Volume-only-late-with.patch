@@ -1,0 +1,109 @@
+From e97f30128ee11781c0eb4819b8cad1321d4d3b5c Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 09:12:33 +0500
+Subject: [PATCH 076/145] super-amd: a member of RAID0 or Volume only, late
+ with a packet taken over
+
+The AMD driver writes the configuration with its own controller serial;
+mdmon takes it over as it starts (amd_take_over).  With -I per disk a
+volume on the first disks may start mdmon before the others come: those
+come with the very packet taken over (amd_disk_taken_over).  A member of
+a RAID0 or a Volume is taken from a disk behind (amd_disk_serves: such a
+volume never ran without it), but amd_disk_behind wanted the same
+controller, so that disk was neither current nor behind - kept out of
+those volumes for good: no rebuild would bring it in, nothing writes the
+live configuration to a disk md does not run.  The packet taken over is
+the one the history here goes on from: take it as behind, as
+amd_disk_idle already does for a free disk.
+
+rcraid 9.3.3-00302 in a VM: its configuration of a RAID1 on SATA0+1 and
+two RAID0 on SATA0+2, -I in port order - the RAID0 volumes stayed
+inactive, now they start with the data rcraid wrote, and SATA2 gets the
+live configuration.  The same with a Volume of four and a RAID1 on the
+first two disks: the Volume did not start ("assembled with 3 devices but
+cannot be started"), now it does, with rcraid's data whole.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 51 +++++++++++++++++++++++++++++----------------------
+ 1 file changed, 29 insertions(+), 22 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 2e67eaae..31dca44b 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -2322,16 +2322,42 @@ static int amd_disk_current(struct amd_super *super,
+ 	       d->foreign == super->foreign;
+ }
+ 
++/*
++ * @d has the configuration of another controller that this one took over
++ * (amd_take_over): that very packet, under its generation - a disk of the
++ * set that came after the configuration was first written here, mdadm -I
++ * per disk.  It is the set's as the others are: the AMD driver takes the
++ * configuration last online with it over a foreign one, so left so, it would
++ * have the driver go back to that packet for the whole set, the disks
++ * written here missing from it (rcraid 9.3.3-00302: a migration it started,
++ * ended here, OFFLINE - q9grow).  Known from the session that took it over,
++ * or from the ring (amd_find_taken).
++ */
++static int amd_disk_taken_over(const struct amd_super *super,
++			       const struct amd_disk *d)
++{
++	return d->foreign && !super->foreign && super->taken_gen &&
++	       d->generation == super->taken_gen &&
++	       d->committed_checksum == super->taken_sum;
++}
++
+ /*
+  * @d has an older configuration of the set's own history: a lower
+- * generation, last online on the same controller.  Not another packet
+- * under the live generation: that one was written apart from the others.
++ * generation, last online on the same controller - or the configuration
++ * of another one this one took over (amd_disk_taken_over), the packet the
++ * history here goes on from.  A disk -I brings after mdmon took it over
++ * has that one: a member of volumes without redundancy only (RAID0,
++ * Volume) would stay out of them for good else (amd_disk_serves; rcraid
++ * 9.3.3-00302, q26kill2 and q26vol: a RAID1 on the first two disks
++ * started mdmon before the others came).
++ * Not another packet under the live generation: that one was written
++ * apart from the others.
+  */
+ static int amd_disk_behind(struct amd_super *super, const struct amd_disk *d)
+ {
+ 	return super->packet && d->commit_valid &&
+ 	       d->generation < super->generation &&
+-	       d->foreign == super->foreign;
++	       (d->foreign == super->foreign || amd_disk_taken_over(super, d));
+ }
+ 
+ /*
+@@ -5117,25 +5143,6 @@ static int amd_disk_guarded(struct amd_super *super, const struct amd_disk *d,
+ 	return 0;
+ }
+ 
+-/*
+- * @d has the configuration of another controller that this one took over
+- * (amd_take_over): that very packet, under its generation - a disk of the
+- * set that came after the configuration was first written here, mdadm -I
+- * per disk.  It is the set's as the others are: the AMD driver takes the
+- * configuration last online with it over a foreign one, so left so, it would
+- * have the driver go back to that packet for the whole set, the disks
+- * written here missing from it (rcraid 9.3.3-00302: a migration it started,
+- * ended here, OFFLINE - q9grow).  Known from the session that took it over,
+- * or from the ring (amd_find_taken).
+- */
+-static int amd_disk_taken_over(const struct amd_super *super,
+-			       const struct amd_disk *d)
+-{
+-	return d->foreign && !super->foreign && super->taken_gen &&
+-	       d->generation == super->taken_gen &&
+-	       d->committed_checksum == super->taken_sum;
+-}
+-
+ /*
+  * @d is a RAID disk of the configuration that is here, with the live
+  * configuration or an older one, and no volume needs what it has: a free
+-- 
+2.47.3
+

@@ -1,0 +1,194 @@
+From 9ee6b0e962ce628ad121938d45ddec8d36f1b9cc Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 03:08:51 +0500
+Subject: [PATCH 090/145] super-amd: hidden volumes are not started;
+ --update=hidden / no-hidden
+
+A volume hidden from the OS (LD Attribute 0x200: Hide in the menu, rcadm
+-M -h) gets no disk from the AMD driver (rcblob
+RC_STH_SyncLogicalArrays; RC_SetAttribute sets it).  Do the same:
+container_content marks it MD_SB_BLOCK_VOLUME, so Assemble and
+Incremental do not start it, while the container and mdmon keep its
+record as it is.  -E says "Hidden", -D of the container lists it.
+
+--update-subarray=N --update=hidden / no-hidden sets and clears the bit
+in both copies of the LD, as the cache policy; refused while the volume
+runs (Update_subarray, and mdmon if it was started since).  The bit is
+read from the LD each time rather than taken into v->blocked: md can run
+the volume, and does once the bit is cleared, also in an mdmon that
+loaded it hidden.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 67 ++++++++++++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 58 insertions(+), 9 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 3ff38fb1..c9978bcd 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -104,8 +104,13 @@
+ /* the rest only shown by --examine (rcblob 9.3.3) */
+ #define AMD_ATTR_BITMAP_CHECK	0x4	/* bits set in it: a check is due (RC_ConfigBitmap) */
+ #define AMD_ATTR_RAID5_RMW	0x100	/* RAID5 stripe writes (RC_DetermineRAID56StripeType) */
+-#define AMD_ATTR_HIDDEN		0x200	/* not shown to the OS (RC_STH_SyncLogicalArrays @00102460) */
+ #define AMD_ATTR_SCAN		0x400	/* background array scan (RC_GetNextArrayScanDevice @001907a0) */
++/*
++ * Hidden from the OS (Hide in the menu, rcadm -M -h): the AMD driver gives
++ * it no disk (rcblob RC_STH_SyncLogicalArrays @00102460), the menu adds
++ * ", Hidden" (RAIDCoreDxe FUN_0000e410).  rcblob RC_SetAttribute @00166900.
++ */
++#define AMD_ATTR_HIDDEN		0x200
+ 
+ /* RC_LogicalDevice.Cache: the AMD driver's cache (RAIDCoreDxe FUN_0001d234, FUN_000158d4) */
+ #define AMD_CACHE_READ		0x80000000	/* menu "Read Cache": read-ahead */
+@@ -3708,6 +3713,17 @@ static int amd_pd_index(struct amd_super *super, __u64 id)
+ 	return -1;
+ }
+ 
++/*
++ * A volume hidden from the OS is not started, as the AMD drivers give the
++ * OS no disk of it.  Not a v->blocked: md can run it, and does once
++ * --update=no-hidden clears the bit - also in an mdmon that loaded it
++ * hidden, so it is read from the LD each time.
++ */
++static int amd_vol_hidden(const struct amd_vol *v)
++{
++	return !!(__le32_to_cpu(v->ld->attribute) & AMD_ATTR_HIDDEN);
++}
++
+ static void amd_fill_volume(struct amd_super *super, int vol,
+ 			    struct mdinfo *info)
+ {
+@@ -3721,7 +3737,7 @@ static void amd_fill_volume(struct amd_super *super, int vol,
+ 	info->array.major_version = -1;
+ 	info->array.minor_version = -2;
+ 	info->array.state = 1 << MD_SB_CLEAN;
+-	if (v->blocked)
++	if (v->blocked || amd_vol_hidden(v))
+ 		info->array.state |= 1 << MD_SB_BLOCK_VOLUME;
+ 	info->component_size = v->component_size;
+ 	info->array.size = v->component_size / 2;
+@@ -6538,6 +6554,8 @@ static void amd_print_volume(struct amd_super *super, int vol)
+ 	printf("    AMD driver cache : read %s, write %s\n",
+ 	       __le32_to_cpu(ld->cache) & AMD_CACHE_READ ? "ahead" : "on request",
+ 	       __le32_to_cpu(ld->cache) & AMD_CACHE_WRITE_BACK ? "back" : "through");
++	if (amd_vol_hidden(v))
++		printf("              Hidden : yes - not started (AMD gives the OS no disk of it)\n");
+ 	if (ld->transform_type || ld->last_operation)
+ 		printf("           Transform : 0x%x, last 0x%x, state 0x%x, %u%%\n",
+ 		       __le32_to_cpu(ld->transform_type),
+@@ -6738,10 +6756,9 @@ static void detail_super_amd(struct supertype *st, char *homehost,
+ 			     char *subarray)
+ {
+ 	struct amd_super *super = st->sb;
+-	char nbuf[64];
+-	int uuid[4];
+-
+ 	int vol = subarray ? (int)strtoul(subarray, NULL, 10) : super->current_vol;
++	char nbuf[64];
++	int uuid[4], i;
+ 
+ 	amd_subarray_uuid(st, subarray, uuid);
+ 	printf("\n              UUID : %s\n", amd_uuid_text(uuid, nbuf));
+@@ -6751,6 +6768,11 @@ static void detail_super_amd(struct supertype *st, char *homehost,
+ 		printf("        Generation : %llu\n",
+ 		       (unsigned long long)super->generation);
+ 		printf("           Volumes : %d\n", super->nvol);
++		/* not among its member arrays: say why */
++		for (i = 0; i < super->nvol; i++)
++			if (amd_vol_hidden(&super->vol[i]))
++				printf("     Hidden volume : subarray %d, not started\n",
++				       i);
+ 	} else if (vol >= 0 && vol < super->nvol) {
+ 		/* what the AMD BIOS and driver have of the volume (-E: all of it) */
+ 		const struct amd_ld *ld = super->vol[vol].ld;
+@@ -13614,13 +13636,15 @@ static void amd_migrate_update(struct supertype *st,
+ /*
+  * mdadm --update-subarray: the AMD driver's cache policy of a volume (LD
+  * Cache: read-ahead, write back - what the menu and RAIDXpert2 set, used by
+- * the Windows driver; md has no such cache) or its name (DevicePrivate).
++ * the Windows driver; md has no such cache), its Attribute bits (hidden) or
++ * its name (DevicePrivate).
+  */
+ struct amd_update_subarray {
+ 	int type;
+ 	int vol;
+ 	__u64 id;
+ 	__u32 cache_set, cache_clear;
++	__u32 attr_set, attr_clear;
+ 	int rename;
+ 	char name[32];
+ };
+@@ -13641,6 +13665,9 @@ static int amd_apply_subarray(struct amd_super *super,
+ 			continue;
+ 		ld[i]->cache = __cpu_to_le32((__le32_to_cpu(ld[i]->cache) &
+ 					      ~u->cache_clear) | u->cache_set);
++		ld[i]->attribute =
++			__cpu_to_le32((__le32_to_cpu(ld[i]->attribute) &
++				       ~u->attr_clear) | u->attr_set);
+ 		if (u->rename) {
+ 			memset(ld[i]->name, 0, sizeof(ld[i]->name));
+ 			memcpy(ld[i]->name, u->name, sizeof(ld[i]->name) - 1);
+@@ -13655,17 +13682,34 @@ static int amd_subarray_recorded(struct amd_super *super, const void *arg)
+ {
+ 	const struct amd_update_subarray *u = arg;
+ 	const struct amd_vol *v = amd_vol_by_id(super, u->id);
+-	__u32 cache;
++	__u32 cache, attr;
+ 
+ 	if (!v)
+ 		return 0;
+ 	cache = __le32_to_cpu(v->ld->cache);
++	attr = __le32_to_cpu(v->ld->attribute);
+ 	return (cache & u->cache_set) == u->cache_set &&
+ 	       !(cache & u->cache_clear) &&
++	       (attr & u->attr_set) == u->attr_set && !(attr & u->attr_clear) &&
+ 	       (!u->rename ||
+ 		memcmp(v->ld->name, u->name, sizeof(v->ld->name)) == 0);
+ }
+ 
++/*
++ * mdmon: --update-subarray @u.  Not hidden if it runs (Update_subarray
++ * checked that it did not, but it may have been started since): md cannot
++ * give up a running array the way the AMD driver drops the disk of a
++ * volume it hides.
++ */
++static void amd_subarray_update(struct supertype *st,
++				const struct amd_update_subarray *u)
++{
++	if ((u->attr_set & AMD_ATTR_HIDDEN) && amd_vol_array(st, u->vol))
++		amd_kmsg("subarray-%d runs: not hidden", u->vol);
++	else if (amd_apply_subarray(st->sb, u))
++		amd_kmsg("cannot update the volume: it changed meanwhile");
++}
++
+ /*
+  * --update=bitmap / no-bitmap of stopped volume @vol (Update_subarray
+  * refuses a running one): a new md bitmap with every bit set - the next
+@@ -13742,6 +13786,12 @@ static int update_subarray_amd(struct supertype *st, char *subarray,
+ 	case UOPT_NO_WRITE_BACK:
+ 		u.cache_clear = AMD_CACHE_WRITE_BACK;
+ 		break;
++	case UOPT_HIDDEN:
++		u.attr_set = AMD_ATTR_HIDDEN;
++		break;
++	case UOPT_NO_HIDDEN:
++		u.attr_clear = AMD_ATTR_HIDDEN;
++		break;
+ 	case UOPT_NAME:
+ 		if (!ident || !amd_name_ok(super, ident->name, vol))
+ 			return 2;
+@@ -15113,8 +15163,7 @@ static void amd_process_update(struct supertype *st,
+ 		amd_kill_volume(st, buf);
+ 		break;
+ 	case AMD_UPDATE_SUBARRAY:
+-		if (amd_apply_subarray(super, buf))
+-			amd_kmsg("cannot update the volume: it changed meanwhile");
++		amd_subarray_update(st, buf);
+ 		break;
+ 	case AMD_UPDATE_ROLE:
+ 		amd_apply_role(super, buf);
+-- 
+2.47.3
+

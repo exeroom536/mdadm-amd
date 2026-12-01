@@ -1,7 +1,7 @@
-From a3f49ce4f7276c619cc599e869c6da48af355d2b Mon Sep 17 00:00:00 2001
+From c6bfbd6157eccf766027a7e133d9615a56cbc998 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:03 +0500
-Subject: [PATCH 11/62] mdmon: do not wait for a zombie in try_kill_monitor()
+Subject: [PATCH 011/145] mdmon: do not wait for a zombie in try_kill_monitor()
 
 mdmon --takeover has the old mdmon exit, then pings it with SIGUSR1
 until kill() fails, for up to 5 s, before it starts its own manager.  In

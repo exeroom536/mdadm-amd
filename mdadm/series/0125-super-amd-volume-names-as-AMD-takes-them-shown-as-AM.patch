@@ -1,0 +1,245 @@
+From 76e4b68cff124023b5f4c28fe017feaf27b113c9 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 13:04:31 +0500
+Subject: [PATCH 125/145] super-amd: volume names as AMD takes them, shown as
+ AMD has them
+
+A volume name from --create or --update=name is refused unless AMD would
+make it: 1 to 31 printable ASCII characters without ( ) ^ , | = " . [ ],
+which RAIDXpert2 refuses (User Guide 4.4.2), and \, which rcadm 9.3.0
+refuses too (it also refuses '-', which the guide allows: taken).  rcadm
+takes 31 characters, though its help says 30.  A space is taken, as AMD
+does ("System Disk").  Two volumes of one md name are refused, and mdadm
+warns of the md name when it differs and of names past the 17 characters
+the AMD guide says the BIOS shows.
+
+The AMD driver (rcraid 9.3.3-00302) shows names with the refused
+characters as any other, the BIOS menu (RAIDCoreDxe 9.3.3-00277) shows no
+volume names at all.  A name AMD gave - rcadm takes a space, UTF-8,
+'!@#$%&*+:;<>?{}~/' - was already assembled under its md name, any byte
+but the POSIX file name characters '_' ("System Disk": System_Disk);
+--examine now shows the name as AMD has it ("AMD Name") when it differs,
+and --detail of a volume shows it as "Name", as for 1.x superblocks.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  |  28 ++++++++++++-
+ super-amd.c | 113 +++++++++++++++++++++++++++++++++++++++++++++-------
+ 2 files changed, 126 insertions(+), 15 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index 0056e0fc..f8b18e18 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -581,6 +581,28 @@ A Legacy (non-RAID) record that the firmware menu broke, leaving that
+ disk unbootable, is repaired with the next configuration mdadm or mdmon
+ writes.
+ .IP
++A volume name (\-\-name, or the name of the device given to \-\-create)
++is what AMD takes: 1 to 31 printable ASCII characters, none of
++.BR "( ) ^ , | = \(dq . [ ]" ,
++which the AMD RAIDXpert2 software refuses, nor
++.BR \e ,
++which its rcadm refuses too; and no two volumes of the container have one
++md name.  A space is taken, as AMD does ("System Disk"); the AMD guide
++says the BIOS shows the first 17 characters (mdadm warns past that).
++md names have only letters, digits and
++.BR "- . _" :
++any other character of a name AMD gave (rcadm also takes UTF-8) is
++.B _
++there: the md name of the volume "System Disk" is
++.B System_Disk
++(and
++.B /dev/md/System_Disk_0
++its device, as an assembled AMD volume gets a suffix);
++.B \-\-examine
++and
++.B \-\-detail
++show the name as AMD has it.
++.IP
+ RAID1, RAID10 and RAID5 volumes can have an md write-intent bitmap, kept
+ in the service area AMD leaves free on each member: give
+ .B \-\-bitmap=internal
+@@ -2593,7 +2615,11 @@ and
+ The
+ .B name
+ option updates the subarray name in the metadata. It cannot be longer than
+-32 chars (31 for AMD). If successes, new value will be respected after next
++32 chars (31 for AMD, which takes only some characters: see
++.B amd
++under
++.BR \-\-metadata ).
++If successes, new value will be respected after next
+ assembly.
+ 
+ The
+diff --git a/super-amd.c b/super-amd.c
+index eccba8d0..a6749ef9 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -3782,13 +3782,19 @@ static const char *amd_uuid_text(const int uuid[4], char *buf)
+ 	return fname_from_uuid(&info, buf) + 5;
+ }
+ 
+-/* md array names: printable, no '/' */
+-static void amd_volume_name(const struct amd_ld *ld, char *name, size_t len)
++/*
++ * The md name of an AMD volume named @raw (at most @max bytes): the POSIX
++ * file name characters (is_name_posix_compatible) as they are, any other
++ * byte '_'.  AMD takes a space - its own example is "System Disk" [UG
++ * 4.4.2] - and rcadm 9.3.0 any other byte but a few (amd_name_ok), UTF-8
++ * too: /dev/md/<name> and the udev links (MD_DEVNAME) want neither.
++ */
++static void amd_md_name(const char *raw, size_t max, char *name, size_t len)
+ {
+ 	size_t i, n = 0;
+ 
+-	for (i = 0; i < sizeof(ld->name) && ld->name[i] && n + 1 < len; i++) {
+-		char ch = ld->name[i];
++	for (i = 0; i < max && raw[i] && n + 1 < len; i++) {
++		char ch = raw[i];
+ 
+ 		name[n++] = (isalnum((unsigned char)ch) || ch == '-' ||
+ 			     ch == '.' || ch == '_') ? ch : '_';
+@@ -3796,6 +3802,38 @@ static void amd_volume_name(const struct amd_ld *ld, char *name, size_t len)
+ 	name[n] = '\0';
+ }
+ 
++static void amd_volume_name(const struct amd_ld *ld, char *name, size_t len)
++{
++	amd_md_name((const char *)ld->name, sizeof(ld->name), name, len);
++}
++
++/*
++ * The name of @ld as AMD has it - rcadm 9.3.0 shows it as it is: a control
++ * character, '"' and '\' as \xNN, UTF-8 left as it is.
++ */
++static void amd_print_name(const struct amd_ld *ld)
++{
++	size_t i;
++
++	for (i = 0; i < sizeof(ld->name) && ld->name[i]; i++) {
++		unsigned char ch = ld->name[i];
++
++		if (ch < 0x20 || ch == 0x7f || ch == '"' || ch == '\\')
++			printf("\\x%02x", ch);
++		else
++			putchar(ch);
++	}
++}
++
++/* the name of @ld is not its md name (amd_md_name) */
++static int amd_name_differs(const struct amd_ld *ld)
++{
++	char name[AMD_NAME_LEN + 1];
++
++	amd_volume_name(ld, name, sizeof(name));
++	return strncmp(name, (const char *)ld->name, sizeof(ld->name)) != 0;
++}
++
+ static int amd_pd_index(struct amd_super *super, __u64 id)
+ {
+ 	int i;
+@@ -6943,6 +6981,11 @@ static void amd_print_volume(struct amd_super *super, int vol)
+ 	amd_volume_name(ld, name, sizeof(name));
+ 	printf("\n[%s]:\n", name[0] ? name : "(no name)");
+ 	printf("            Subarray : %d\n", vol);
++	if (amd_name_differs(ld)) {
++		printf("            AMD Name : \"");
++		amd_print_name(ld);
++		printf("\"\n");
++	}
+ 	printf("           Volume ID : %016llx\n",
+ 	       (unsigned long long)__le64_to_cpu(ld->id.id));
+ 	printf("                UUID : %s\n", amd_uuid_text(uuid, nbuf));
+@@ -7381,6 +7424,12 @@ static void detail_super_amd(struct supertype *st, char *homehost,
+ 
+ 	amd_subarray_uuid(st, subarray, uuid);
+ 	printf("\n              UUID : %s\n", amd_uuid_text(uuid, nbuf));
++	if (vol >= 0 && vol < super->nvol && super->vol[vol].ld->name[0]) {
++		/* as super1 gives its set name: the volume's, as AMD has it */
++		printf("              Name : ");
++		amd_print_name(super->vol[vol].ld);
++		printf("\n");
++	}
+ 	if (!subarray && super->current_vol < 0) {
+ 		printf("     Controller SN : %012llx\n",
+ 		       (unsigned long long)super->serial);
+@@ -9468,28 +9517,64 @@ static int amd_mdbm_possible(const struct amd_vol *v, enum bitmap_type btype)
+ }
+ 
+ /*
+- * @name fits a volume's DevicePrivate - 1 to 31 characters and the NUL - and
+- * no volume but @vol (-1: a new one) has it: two of a name are assembled as
++ * Not in a volume name: what RAIDXpert2 refuses there [UG 4.4.2], and '\',
++ * which rcadm 9.3.0 refuses too.  rcadm also refuses '-', which the User
++ * Guide allows: taken, as mdadm names have it often.  The AMD driver and
++ * the BIOS menu (RAIDCoreDxe 9.3.3-00277) take any name: rcraid
++ * 9.3.3-00302 shows "n(par)" or "n=eq,c" as it shows the others, and the
++ * menu shows no names at all (q26nc).
++ */
++#define AMD_NAME_REFUSED	"()^,|=\".[]\\"
++#define AMD_NAME_BIOS_SHOWS	17	/* [UG 4.4.2] */
++
++/*
++ * @name for a volume, as AMD would make it: 1 to 31 characters of
++ * DevicePrivate with its NUL - rcadm takes 31, its help says 30 - of
++ * printable ASCII, none of AMD_NAME_REFUSED.  And no volume but @vol (-1:
++ * a new one) has its md name (amd_md_name): two of one are assembled as
+  * <name>_0 and <name>_1, whichever comes first.  IMSM refuses the same
+- * (imsm_check_name).
++ * (imsm_is_name_allowed).
+  */
+ static int amd_name_ok(struct amd_super *super, const char *name, int vol)
+ {
+ 	const size_t max = sizeof(((struct amd_ld *)NULL)->name) - 1;
+-	size_t len = strlen(name);
+-	int i;
++	char mdname[AMD_NAME_LEN + 1], other[AMD_NAME_LEN + 1];
++	size_t len = strlen(name), i;
+ 
+ 	if (len < 1 || len > max) {
+ 		pr_err("an AMD volume name is 1 to %zu characters\n", max);
+ 		return 0;
+ 	}
+-	for (i = 0; i < super->nvol; i++)
+-		if (i != vol &&
+-		    strncmp((char *)super->vol[i].ld->name, name, max + 1) == 0) {
+-			pr_err("subarray-%d of the container has the name %s already\n",
+-			       i, name);
++	for (i = 0; i < len; i++) {
++		unsigned char ch = name[i];
++
++		if (ch < 0x20 || ch > 0x7e) {
++			pr_err("an AMD volume name is of printable ASCII characters\n");
+ 			return 0;
+ 		}
++		if (strchr(AMD_NAME_REFUSED, ch)) {
++			pr_err("AMD RAID takes none of %s in a volume name\n",
++			       AMD_NAME_REFUSED);
++			return 0;
++		}
++	}
++	amd_md_name(name, len, mdname, sizeof(mdname));
++	for (i = 0; i < (size_t)super->nvol; i++) {
++		if ((int)i == vol)
++			continue;
++		amd_volume_name(super->vol[i].ld, other, sizeof(other));
++		if (strcmp(mdname, other) == 0) {
++			pr_err("subarray-%zu of the container has the name %s already\n",
++			       i, mdname);
++			return 0;
++		}
++	}
++	if (strcmp(mdname, name) != 0)
++		pr_err("volume \"%s\" is %s for md (/dev/md/ names take no such characters)\n",
++		       name, mdname);
++	if (len > AMD_NAME_BIOS_SHOWS)
++		pr_err("the AMD BIOS shows the first %d characters of \"%s\"\n",
++		       AMD_NAME_BIOS_SHOWS, name);
+ 	return 1;
+ }
+ 
+-- 
+2.47.3
+

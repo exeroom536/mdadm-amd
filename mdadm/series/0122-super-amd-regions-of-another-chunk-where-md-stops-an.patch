@@ -1,0 +1,174 @@
+From 941ec589d089d5122b89f69e9c63b3c4d1a4b635 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 12:30:47 +0500
+Subject: [PATCH 122/145] super-amd: regions of another chunk where md stops
+ and goes on
+
+md goes on with a raid5 reshape only from a position on a stripe of the
+larger chunk on each new data disk (raid5.c raid5_run: "reshape_position
+not on a stripe boundary"), and held elsewhere than where stripes of
+both layouts end a read across the mark waits for ever.  The region the
+AMD driver moves at a time (RC_TransformProtectSize) is counted in
+stripes of the source's chunk and is 0x8000 at most unless a RAID5 is
+involved: for a RAID5 it is a multiple of either stripe, but for a RAID0
+of 3, 5 or 6 columns to a larger chunk, or onto more disks with another
+chunk, it ends within a stripe of the new layout (3 columns 64 -> 256
+KiB: 0x7f80, the stripe 0x600).
+
+mdmon logs and holds md at regions of AMD's size cut down to whole such
+stripes (amd_move_size; 0x7e00 there) - the start packet keeps the AMD
+driver's own value.  The AMD driver goes on from the log's ProtectStart
+in regions it works out itself (RC_InitTransformStruct: MaxProtectSize),
+from any mark: rcraid 9.3.3-00302 takes a RAID0 3 x 1 64 -> 256 KiB
+stopped at a mark of 0x7e00 regions to the end, forwards and backwards,
+the data as they were.  A mark of its own regions - so it logs them
+going on after a crash - md goes on from the stripe below it (above it
+backwards, amd_reshape_mark): md copies that part again from where its
+data still are, the new layout being 0x4800 sectors a data element off
+the old, more than a region and a stripe.
+
+No other migration changes: AMD's regions of a RAID5 to another chunk,
+of the same chunk and of a RAID10 (md runs it its own way) are kept.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 79 +++++++++++++++++++++++++++++++++++++++++++----------
+ 1 file changed, 65 insertions(+), 14 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 49d4586c..0da143f7 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -4547,18 +4547,62 @@ static unsigned long long amd_transform_protect_size(const struct amd_ld *s,
+ 	return protect;
+ }
+ 
+-/* ... of the LD md runs @v as, from the one it starts from */
+-static unsigned long long amd_protect_size(const struct amd_vol *v)
+-{
+-	return amd_transform_protect_size(v->ld, v->shape);
+-}
+-
+ /* a stripe of @ld's data elements, sectors (RC_InitTransformStruct) */
+ static unsigned long long amd_stripe_sectors(const struct amd_ld *ld)
+ {
+ 	return amd_stripe_columns(ld) * (unsigned long long)amd_chunk_sectors(ld);
+ }
+ 
++/*
++ * Where md stops and goes on with a reshape of LD @s into @t of another
++ * chunk, a RAID0 or a RAID5: at the end of stripes of both layouts as md
++ * moves them, those of the larger chunk in the new one (raid5.c raid5_run:
++ * reshape_position "on a stripe boundary"; held elsewhere, a read across
++ * the mark waits for ever, q21lock).  1 for any other migration: md runs
++ * a RAID10 its own way, and AMD's regions of the others keep to it.
++ */
++static unsigned long long amd_md_stripe(const struct amd_ld *s,
++					const struct amd_ld *t)
++{
++	unsigned long long a = amd_stripe_sectors(s), b, x, y, r;
++
++	if (s->cache_tag_size == t->cache_tag_size ||
++	    (!amd_ld_raid0(t) &&
++	     __le32_to_cpu(t->device_type) != AMD_LDT_RAID50))
++		return 1;
++	b = amd_stripe_columns(t) *
++	    (unsigned long long)max(amd_chunk_sectors(s), amd_chunk_sectors(t));
++	for (x = a, y = b; y; x = y, y = r)
++		r = x % y;
++	return a / x * b;
++}
++
++/*
++ * The region mdmon moves at a time in a transform of @s into @t: the AMD
++ * driver's (amd_transform_protect_size), in whole stripes md stops at
++ * (amd_md_stripe).  Only a RAID0 of 3, 5 or 6 columns to a larger chunk,
++ * or one onto more disks at once, gets one smaller: AMD's regions, in
++ * stripes of the old chunk, at most 0x8000, end within stripes of the new
++ * one (3 columns 64 -> 256 KiB: 0x7f80, 0x7e00 here).
++ * The AMD driver goes on with such a migration from the log's ProtectStart
++ * in regions of its own (RC_InitTransformStruct @00192fd0: MaxProtectSize)
++ * - from any, as from those it works out (rcraid 9.3.3-00302, q26chunk).
++ */
++static unsigned long long amd_move_size(const struct amd_ld *s,
++					const struct amd_ld *t)
++{
++	unsigned long long protect = amd_transform_protect_size(s, t);
++	unsigned long long m = amd_md_stripe(s, t);
++
++	return protect < m ? m : protect - protect % m;
++}
++
++/* ... of the LD md runs @v as, from the one it starts from */
++static unsigned long long amd_protect_size(const struct amd_vol *v)
++{
++	return amd_move_size(v->ld, v->shape);
++}
++
+ /*
+  * Where a migration of LD @s into LD @t that leaves the data in place
+  * stops logging them (rcblob RC_InitTransformStruct @00192fd0,
+@@ -5018,7 +5062,7 @@ static void amd_tlog_fill(const struct amd_vol *v, const struct amd_ld *tl,
+ 		 * CurrentStripe into the unit), and the phase of the stripe
+ 		 * where its data are logged.
+ 		 */
+-		unsigned int protect = amd_transform_protect_size(v->ld, tl);
++		unsigned int protect = amd_move_size(v->ld, tl);
+ 		unsigned int io = amd_grow_io_size(tl, protect);
+ 		unsigned long long start, top;
+ 		__u32 flags = __le32_to_cpu(amd_source_tflags(v->ld, tl));
+@@ -5323,17 +5367,24 @@ static unsigned long long amd_reshape_end(const struct amd_vol *v)
+ /*
+  * md's reshape position of such a migration by its transform log, the
+  * furthest copy (amd_tlog_pick); no log: nothing moved yet - from 0 or,
+- * backwards (amd_data_up), from the end.
++ * backwards (amd_data_up), from the end.  Where md can go on from
++ * (amd_md_stripe): the AMD driver's regions of a RAID0 to another chunk
++ * may end within a stripe md moves (amd_move_size).  md copies the part of
++ * it below the mark (backwards: above) again, from where its data still
++ * are: the new layout lies 0x4800 sectors a data element off the old, more
++ * than a region and a stripe.
+  */
+ static unsigned long long amd_reshape_mark(struct amd_super *super,
+ 					   struct amd_vol *v)
+ {
+ 	unsigned long long mark = amd_tlog_scan(super, v, v->link,
+ 						AMD_TRANSFORM_NORMAL, 1);
++	unsigned long long m = amd_md_stripe(v->ld, v->link);
+ 
+-	if (!mark && amd_data_up(v->ld, v->link))
+-		return amd_reshape_end(v);
+-	return mark;
++	if (amd_data_up(v->ld, v->link))
++		return mark ? min((mark + m - 1) / m * m, amd_reshape_end(v)) :
++			      amd_reshape_end(v);
++	return mark - mark % m;
+ }
+ 
+ /*
+@@ -14337,7 +14388,7 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
+ 	end = sra->component_size * data;
+ 	/*
+ 	 * From the log on the disks, as md after assembly
+-	 * (amd_reshape_content), or 0: below it the source of the data is
++	 * (amd_reshape_mark), or 0: below it the source of the data is
+ 	 * overwritten already, and above it the region md is in is not moved
+ 	 * all yet.  Not from Grow.c's mark: going on with a reshape md runs
+ 	 * already (mdadm-grow-continue@, started by udev as md came back
+@@ -14346,11 +14397,11 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
+ 	 * end of a region md may not have reached.  Logged there, the rest of
+ 	 * that region would never be moved.
+ 	 */
+-	mark = amd_tlog_scan(super, v, v->link, AMD_TRANSFORM_NORMAL, 1);
++	mark = amd_reshape_mark(super, v);
+ 	fd = sysfs_get_fd(sra, NULL, "sync_completed");
+ 	if (!is_fd_valid(fd))
+ 		return 0;
+-	/* data moving down: regions in whole stripes of both already */
++	/* data moving down: regions in stripes of both (amd_move_size) */
+ 	common = amd_data_gap(amd_ld_elements(v->ld), AMD_MIB) ?
+ 		 amd_common_stripe(v->ld, v->link) : 1;
+ 	held = amd_reshape_window(sra, mark);
+-- 
+2.47.3
+

@@ -1,0 +1,44 @@
+From e069268355e59d0c01e48f90791ccf96ea9c3a5d Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 05:32:16 +0500
+Subject: [PATCH 081/145] super-amd: --remove of a copy leaves the spare roles
+ to its original
+
+mdadm <container> --remove of a disk drops its spare roles by the
+DeviceID on its label (amd_drop_spare_roles).  A copy (dd) of a disk has
+the DeviceID of that disk: --remove of the copy, which the container
+does not use (amd_copy_cmp), took the global hot spare role from the
+original still in the container - its PD SpareInfo 0x100 became 0 while
+its label kept the role (in a VM: a global spare and its copy, both
+attached).  A disk of that DeviceID still in the container is the one
+the roles are recorded for: leave them, and say so.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/super-amd.c b/super-amd.c
+index 3e2038ad..409577f3 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -15716,6 +15716,16 @@ static int amd_drop_spare_roles(struct supertype *st, char *devname,
+ 	p = u->id ? amd_pd_index(super, u->id) : -1;
+ 	if (p < 0 || amd_disk_in_volumes(super, u->id))
+ 		return -1;
++	/*
++	 * A disk of this DeviceID is still in the container: @devname was a
++	 * copy of it, which is not used (amd_copy_cmp), and the roles are
++	 * the other disk's.
++	 */
++	if (amd_find_disk(super, u->id)) {
++		pr_err("%s: a copy of a disk of the container: the spare roles stay with that disk\n",
++		       devname);
++		return -1;
++	}
+ 	st->update_tail = &st->updates;
+ 	for (vol = 0; vol < (unsigned long)super->nvol; vol++) {
+ 		const struct amd_ld *ld = super->vol[vol].ld;
+-- 
+2.47.3
+

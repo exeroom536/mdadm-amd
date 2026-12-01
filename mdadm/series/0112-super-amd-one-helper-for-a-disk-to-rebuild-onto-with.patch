@@ -1,0 +1,104 @@
+From 153fbf9e190c4b695b2eafd49db6470ae9212cfc Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 12:24:44 +0500
+Subject: [PATCH 112/145] super-amd: one helper for a disk to rebuild onto with
+ room
+
+amd_free_spare tries the dedicated spares of the volume, then the global
+ones, each the same way: a disk the volume can be rebuilt onto
+(amd_spare_disk) with a free extent for the element (amd_spare_extent,
+shaped after the first member in service).  Make that amd_spare_fits(),
+for a spare named by the user next.  No change in behaviour.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 47 ++++++++++++++++++++++++++++++-----------------
+ 1 file changed, 30 insertions(+), 17 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index c479bc37..4ce73e71 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -16515,6 +16515,30 @@ static const struct amd_element *amd_spare_model(const struct amd_vol *v)
+ 	return NULL;
+ }
+ 
++/*
++ * Disk @id if @v can be rebuilt onto it (amd_spare_disk) and it has room
++ * for the element, shaped after the first member in service: the element
++ * into @el (amd_spare_extent).  Else NULL.
++ */
++static struct amd_disk *amd_spare_fits(struct amd_super *super,
++				       struct amd_vol *v, __u64 id,
++				       struct amd_element *el)
++{
++	const struct amd_element *model = amd_spare_model(v);
++	int p = amd_pd_index(super, id);
++	struct amd_disk *d;
++
++	if (!model || p < 0)
++		return NULL;
++	d = amd_spare_disk(super, v, id);
++	if (!d || amd_spare_extent(super, super->pd[p], d, model,
++				   __le64_to_cpu(model->allocated.size),
++				   __le64_to_cpu(model->user_data.offset) -
++				   __le64_to_cpu(model->allocated.offset), el) != 0)
++		return NULL;
++	return d;
++}
++
+ /*
+  * A spare of the container for @v and the extent on it, the way the AMD
+  * driver finds one (rcblob RC_CreateTransformDevice with a global spare,
+@@ -16529,17 +16553,9 @@ static struct amd_disk *amd_free_spare(struct amd_super *super,
+ 				       struct amd_element *el)
+ {
+ 	const struct amd_dev_id *sp = amd_ld_spares(v->ld);
+-	const struct amd_element *model = amd_spare_model(v);
+-	unsigned long long size, gap;
+ 	struct amd_disk *d;
+ 	int i;
+ 
+-	if (!model)
+-		return NULL;
+-	size = __le64_to_cpu(model->allocated.size);
+-	gap = __le64_to_cpu(model->user_data.offset) -
+-	      __le64_to_cpu(model->allocated.offset);
+-
+ 	/*
+ 	 * The volume's own dedicated spares first, in the order of its list,
+ 	 * then the global ones: the AMD driver's order (rcraid.sys 9.3.3.218
+@@ -16552,13 +16568,12 @@ static struct amd_disk *amd_free_spare(struct amd_super *super,
+ 	 * seen, both with 0x8.
+ 	 */
+ 	for (i = 0; i < (int)__le32_to_cpu(v->ld->spare_count); i++) {
+-		int p = amd_pd_index(super, __le64_to_cpu(sp[i].id));
++		__u64 id = __le64_to_cpu(sp[i].id);
+ 
+-		if (p < 0 || (taken && amd_ld_has_disk(taken, __le64_to_cpu(sp[i].id))))
++		if (taken && amd_ld_has_disk(taken, id))
+ 			continue;
+-		d = amd_spare_disk(super, v, __le64_to_cpu(sp[i].id));
+-		if (d && amd_spare_extent(super, super->pd[p], d, model,
+-					  size, gap, el) == 0)
++		d = amd_spare_fits(super, v, id, el);
++		if (d)
+ 			return d;
+ 	}
+ 
+@@ -16570,10 +16585,8 @@ static struct amd_disk *amd_free_spare(struct amd_super *super,
+ 		    amd_dedicated_owner(super, id) >= 0 ||
+ 		    (taken && amd_ld_has_disk(taken, id)))
+ 			continue;
+-		d = amd_spare_disk(super, v, id);
+-		if (!d)
+-			continue;
+-		if (amd_spare_extent(super, pd, d, model, size, gap, el) == 0)
++		d = amd_spare_fits(super, v, id, el);
++		if (d)
+ 			return d;
+ 	}
+ 	return NULL;
+-- 
+2.47.3
+

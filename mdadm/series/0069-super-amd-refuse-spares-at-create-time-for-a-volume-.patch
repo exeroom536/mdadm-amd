@@ -1,0 +1,64 @@
+From d35505caaea099a292673c89ab02199782d0f617 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 02:40:51 +0500
+Subject: [PATCH 069/145] super-amd: refuse spares at create time for a volume
+ AMD keeps none for
+
+Create is to give the spares of -x to a new volume as --add-spare does,
+once it runs.  AMD keeps dedicated spares for a RAID1, RAID10 or RAID5
+only, at most 4 of them (RC_CoreLogicalDevice SpareListSize): refuse
+the others - a RAIDABLE too, the RAID1 of one disk - before anything is
+written.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 7541e762..cad1a77c 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -165,6 +165,7 @@
+ 
+ /* SpareInfo of a PD: a global hot spare */
+ #define AMD_SPARE_GLOBAL	0x100
++#define AMD_MAX_DEDICATED	4	/* RC_CoreLogicalDevice SpareListSize */
+ 
+ /* element flags that take a member out of service */
+ #define AMD_ELEMENT_UNUSABLE	0x4030
+@@ -8641,6 +8642,23 @@ static int init_super_amd(struct supertype *st, mdu_array_info_t *info,
+ 		       info->raid_disks);
+ 		return 0;
+ 	}
++	/*
++	 * -x: Create gives them to the volume once it runs, as --add-spare
++	 * (subarray_spare_amd); a volume AMD keeps no dedicated spares for
++	 * is refused before anything is written.  A RAIDABLE is the RAID1
++	 * of one disk.
++	 */
++	if (info->spare_disks &&
++	    ((info->level != 1 && info->level != 5 && info->level != 10) ||
++	     info->raid_disks == 1)) {
++		pr_err("AMD gives dedicated spares to RAID1, RAID5 and RAID10 volumes only\n");
++		return 0;
++	}
++	if (info->spare_disks > AMD_MAX_DEDICATED) {
++		pr_err("AMD keeps at most %d dedicated spares for a volume\n",
++		       AMD_MAX_DEDICATED);
++		return 0;
++	}
+ 	/*
+ 	 * --write-zeroes: Create zeroes [st->data_offset, size) of the disks
+ 	 * it opened and sets --assume-clean.  A member's data starts where its
+@@ -14829,7 +14847,6 @@ static struct amd_disk *amd_find_spare(struct amd_super *super,
+  * Unassign Hot Spare, rcblob RC_AssignSpare/RC_DeassignSpare), or the global
+  * role of a disk unassigned (RC_DeassignPhysicalDeviceGlobalSpare).
+  */
+-#define AMD_MAX_DEDICATED	4	/* RC_CoreLogicalDevice SpareListSize */
+ 
+ /*
+  * ROLE (monitor).  A dedicated spare goes at the end of the volume's list
+-- 
+2.47.3
+

@@ -1,7 +1,7 @@
-From 2a6363ccd7877b7a672dd11f2b360ce4fb1da24b Mon Sep 17 00:00:00 2001
+From 67c4218baeed9b56b6f24b43c1002644ed843dd1 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:01 +0500
-Subject: [PATCH 10/62] Manage, Assemble: do not hand a member array to an
+Subject: [PATCH 010/145] Manage, Assemble: do not hand a member array to an
  mdmon that is leaving
 
 mdadm --stop of a container returns while its mdmon may still be alive:

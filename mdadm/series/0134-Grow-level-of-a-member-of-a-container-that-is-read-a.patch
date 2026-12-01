@@ -1,0 +1,109 @@
+From ce6abfd1727868f410c1308c440b4e0c39f409fe Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 22:08:56 +0500
+Subject: [PATCH 134/145] Grow: --level of a member of a container that is
+ read-auto
+
+md changes the level of a writable array only (EROFS), and freeze()
+clears read-auto of a native array, not of a member of a container: a
+member array stays read-auto from its assembly until written.  So mdadm
+--grow --level=0 of an AMD RAIDABLE (md raid1 of one) assembled and not
+yet written failed ("could not set level to raid0"), and
+--raid-devices=2 after it mirrored the RAIDABLE (RAIDABLE -> RAID1)
+instead of making the RAID0 (in a VM).  A takeover that takes mirrors
+out first (RAID10 or a RAID1 of two to RAID0) did not fail: the removal
+of a member leaves read-auto.
+
+Make the array writable before the level change too, as for the size
+and raid_disks, with one helper for the three.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Grow.c | 43 ++++++++++++++++++++++---------------------
+ 1 file changed, 22 insertions(+), 21 deletions(-)
+
+diff --git a/Grow.c b/Grow.c
+index 0ed25d94..f9c7a821 100644
+--- a/Grow.c
++++ b/Grow.c
+@@ -1979,6 +1979,22 @@ static int set_array_size(struct supertype *st, struct mdinfo *sra,
+ 	return ret_val;
+ }
+ 
++/*
++ * md changes the size, the level and raid_disks of a writable array only
++ * (EROFS).  freeze() clears read-auto of a native array, not of a member
++ * of a container, which stays read-auto from its assembly until written.
++ */
++static void make_member_writable(struct supertype *st, struct mdinfo *sra,
++				 int fd)
++{
++	char buf[SYSFS_MAX_BUF_SIZE];
++
++	if (st->ss->external &&
++	    sysfs_get_str(sra, NULL, "array_state", buf, sizeof(buf)) > 0 &&
++	    strncmp(buf, "read-auto", 9) == 0)
++		ioctl(fd, RESTART_ARRAY_RW, 0);
++}
++
+ static int reshape_array(char *container, int fd, char *devname,
+ 			 struct supertype *st, struct mdinfo *info,
+ 			 int force, struct mddev_dev *devlist,
+@@ -2271,7 +2287,6 @@ int Grow_reshape(char *devname, int fd,
+ 	/* ========= set size =============== */
+ 	if (s->size > 0 && (s->size == MAX_SIZE || s->size != (unsigned)array.size)) {
+ 		unsigned long long orig_size = get_component_size(fd) / 2;
+-		char buf[SYSFS_MAX_BUF_SIZE];
+ 		unsigned long long min_csize;
+ 		struct mdinfo *mdi;
+ 		int raid0_takeover = 0;
+@@ -2318,15 +2333,7 @@ int Grow_reshape(char *devname, int fd,
+ 			}
+ 		}
+ 
+-		/*
+-		 * md changes the size of a writable array only; freeze()
+-		 * clears read-auto of a native array, not of a member of a
+-		 * container (as for raid_disks in reshape_array).
+-		 */
+-		if (st->ss->external &&
+-		    sysfs_get_str(sra, NULL, "array_state", buf, sizeof(buf)) > 0 &&
+-		    strncmp(buf, "read-auto", 9) == 0)
+-			ioctl(fd, RESTART_ARRAY_RW, 0);
++		make_member_writable(st, sra, fd);
+ 
+ 		/* Update the size of each member device in case
+ 		 * they have been resized.  This will never reduce
+@@ -3619,7 +3626,10 @@ static int reshape_array(char *container, int fd, char *devname,
+ 	}
+ 
+ 	if (reshape.level != array.level) {
+-		int err = impose_level(fd, reshape.level, devname, verbose);
++		int err;
++
++		make_member_writable(st, info, fd);
++		err = impose_level(fd, reshape.level, devname, verbose);
+ 		if (err)
+ 			goto release;
+ 		info->new_layout = UnSet; /* after level change,
+@@ -3721,16 +3731,7 @@ static int reshape_array(char *container, int fd, char *devname,
+ 		    array.raid_disks !=
+ 		    (info->array.raid_disks + info->delta_disks)) {
+ 			array.raid_disks += info->delta_disks;
+-			/*
+-			 * md changes raid_disks of a writable array only;
+-			 * freeze() clears read-auto of a native array, not
+-			 * of a member of a container.
+-			 */
+-			if (st->ss->external &&
+-			    sysfs_get_str(info, NULL, "array_state",
+-					  buf, sizeof(buf)) > 0 &&
+-			    strncmp(buf, "read-auto", 9) == 0)
+-				ioctl(fd, RESTART_ARRAY_RW, 0);
++			make_member_writable(st, info, fd);
+ 			if (md_set_array_info(fd, &array) != 0) {
+ 				pr_err("failed to set raid disks\n");
+ 				goto release;
+-- 
+2.47.3
+

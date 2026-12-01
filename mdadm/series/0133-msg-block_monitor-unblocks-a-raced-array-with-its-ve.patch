@@ -1,0 +1,36 @@
+From 0b0c1f3c6edabce374c568c3804a419b93c63678 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 00:42:21 +0500
+Subject: [PATCH 133/145] msg: block_monitor() unblocks a raced array with its
+ version
+
+block_monitor() reads the array again to see whether a spare came
+meanwhile, with GET_DEVS | GET_STATE only, and on a spare unblocks it
+with that mdinfo.  unblock_subarray() writes back
+"external:/" + text_version, which is empty without GET_VERSION: md
+then has "external:/" and the member array is no longer of its
+container.  Read the version too, as the thaw below does.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ msg.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/msg.c b/msg.c
+index 19e59186..1ec57cbc 100644
+--- a/msg.c
++++ b/msg.c
+@@ -386,7 +386,9 @@ int block_monitor(char *container, const int freeze)
+ 		 * or part-spares
+ 		 */
+ 		sysfs_free(sra);
+-		sra = sysfs_read(-1, e->devnm, GET_DEVS | GET_STATE);
++		/* GET_VERSION: unblock_subarray() writes text_version back */
++		sra = sysfs_read(-1, e->devnm,
++				 GET_DEVS | GET_STATE | GET_VERSION);
+ 		if (sra && sra->array.spare_disks > 0) {
+ 			unblock_subarray(sra, freeze);
+ 			break;
+-- 
+2.47.3
+

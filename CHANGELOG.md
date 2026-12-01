@@ -1,5 +1,180 @@
 # Changes
 
+## 1.6.5 — 2026-12-02
+
+**Warning: a RAID10 reshape started under writes, kernels before 7.3.** A bug of md in the kernel (`raid10`; 6.1,
+6.6, 6.12 and 6.18 LTS, 6.18.66 included, and 7.2.y): a write md takes in the very moment a RAID10 reshape that
+moves the data starts can have its first chunk written into the new data area, over old data not moved yet, while
+its own place keeps the old data; the reshape then moves that chunk on as old data. It hits `mdadm --grow --chunk`
+of an AMD RAID10 (since 1.5), and the chunk or the number of disks of any md RAID10, md 1.2 included. Silent: no
+I/O error, and `md` check finds nothing, both mirrors having the same. Fixed in 7.3 by commit 798d79a7 ("md:
+suspend array when sync_action=reshape"), which is not in the stable releases. 1.6.4 and earlier, as any mdadm
+without this change, do not work around it.
+- 1.6.5 holds writes off while md starts a reshape (a suspended range over the whole array around `sync_action`),
+  for any metadata: the volume may stay in use. On 7.3 and later the kernel does it itself.
+- If you changed the stripe size of an AMD RAID10, or the chunk or the number of disks of an md RAID10, while it
+  was being written, on such a kernel: compare the data with a backup or with checksums of your files; `md` check
+  cannot tell. Only writes in flight as the reshape started are hit: a volume idle then is not. RAID5 is not hit
+  (md waits for its writes), nor, by the code, RAID0, which md reshapes as a RAID5.
+- Found in a VM: a test changing the stripe size of an AMD RAID10 of 3 × 2 under writes failed about once in 12
+  runs, also with 1.6.4. With a write held at that moment it happens every time on 6.12.113, 6.18.63 and 7.2.12,
+  AMD and md 1.2 alike, never on 7.3.4 nor on 7.2.12 with that commit. 6.1.y and 6.6.y lack it too (by the sources).
+
+**mdadm.conf after the UUID of an AMD container changed.** AMD records no ID of a set of disks; mdadm makes the
+container's UUID from the lowest DeviceID among its disks, so it changes when that disk leaves the configuration or
+one with a lower DeviceID comes: a disk freed (below), a failed disk replaced, `mdadm --monitor` giving it to another
+array, a disk added by mdadm or the BIOS menu, the Windows driver dropping one. The volumes keep their UUIDs. With
+the old UUID in `mdadm.conf`, 1.6.4 and earlier: `mdadm --assemble --scan`, as the initramfs of Debian and Ubuntu
+runs it, assembled nothing and said nothing, so a system with its root on a volume did not boot; `mdadm -I` with
+`AUTO -all` (as Fedora writes it) neither; `mdadm -I` without it assembled the volumes under other names
+(`/dev/md/amd0`, `/dev/md/<volume>_0`). 1.6.5 finds the container by the volumes whose `ARRAY` lines name it, takes
+the new UUID for that run and says "mdadm.conf names the container of ... by UUID ..., it has ... now: update
+mdadm.conf". Then update the lines (`mdadm --examine --scan`) and the initramfs (`mkinitcpio -P`,
+`update-initramfs -u`, `dracut -f`). Other metadata keep their container UUIDs.
+
+**New.**
+- Hot replacement: `mdadm <volume> --replace <disk>` of a member of a RAID1, RAID10 or RAID5 copies it onto the
+  spare a rebuild would take, the member in service meanwhile; `--with <disk>` names the disk (a global spare, a
+  dedicated one of the volume, or another initialized disk of the container with room). AMD has no replacement in
+  place: it is recorded as a rebuild, the BIOS menu shows the volume Critical meanwhile, the AMD drivers go on with
+  one stopped midway, and the disk replaced ends up Ready.
+- `--kill-subarray` deletes any volume that is not running, not only the last ones: the later volumes and their md
+  arrays go down one subarray number while they run, as AMD numbers them (not while one of them is reshaped).
+- RAID10 → RAID0 (`--grow --level=0`): one member of each mirror stays, the data in place, the other disks free.
+  RAIDABLE → RAID0 as `rcadm -T -r0` does it, in two steps: `--grow --level=0`, then `--grow --raid-devices=N`.
+- The stripe size of a RAID0 (`--grow --chunk`, also with `--raid-devices`), recorded as AMD records it for a RAID5.
+- A Volume gets one more member at its end (`mdadm --grow <volume> --add <disk>`), the data in place; AMD has no
+  such change. mdadm stops and assembles the Volume again; if it is in use, md runs it larger from the next assembly.
+- Spares: `-x N` at `--create` with the disks named gives a RAID1, RAID10 or RAID5 dedicated spares, as `rcadm -C`
+  does; `--add` to a container with no `mdmon` (only RAID0 and Volume volumes), so that such a RAID0 can grow; with
+  `POLICY ... action=spare` a blank disk plugged in becomes a global spare, and `mdadm --monitor` moves spares of a
+  `spare-group` into an AMD container and gives its global spares to the other arrays (the disk then leaves the AMD
+  set). Before, no such disk reached an AMD container ("cannot read 8:112").
+- Freeing a disk: `mdadm <container> --remove <disk>`, then `mdadm --zero-superblock <disk>`, drops it from the
+  configuration, as Clear Metadata of RAIDXpert2; the BIOS menu then shows it New. `--add` takes back a disk whose
+  label was wiped while the configuration still has it, and a blank disk the Windows driver recorded as a non-RAID
+  one (it records every new disk so), as AMD's Initialize does; one with a partition table, a file system or RAID
+  metadata is refused, also with `--force`, but a spare of another md array, as `mdadm --monitor` moves it, is taken.
+- `mdadm --assemble --force` of a volume AMD records with failed members until it cannot run (a RAID5 that lost two
+  disks to a cable fault, one after the other): as many go back as it needs, the last to leave first, as AMD's
+  Recover does; it runs Critical, and the next assembly needs no `--force`.
+- `--examine` lists the volumes deleted from the configuration that its history still holds, each with the
+  `mdadm --create --assume-clean` command that makes it again over its data (AMD's "Recreate a Deleted Array").
+- `--update-subarray=N --update=hidden` / `no-hidden` of a stopped volume, as Hide / Un-Hide of the AMD tools;
+  mdadm does not start a hidden volume (1.6.4 started one the AMD tools had hidden). `--update=background-scan` /
+  `no-background-scan` sets the AMD drivers' background scan, also while the volume runs.
+- AMD's Prefer Read of a RAID1 or RAID10 makes md's other members write-mostly, so md raid1 reads from the disks the
+  AMD drivers read from (md raid10 does not avoid write-mostly ones); `--update=prefer-read-0` / `prefer-read-1` /
+  `no-prefer-read` sets it, also while the volume runs, and `--write-mostly` at `--create`.
+- `--create --write-zeroes` zeroes a new volume, as `rcadm -C -z`, with no initialization afterwards.
+- Volume names as AMD takes them: 1 to 31 printable ASCII characters, none of `( ) ^ , | = " . [ ] \`, no two of one
+  md name; a warning past the 17 characters the BIOS shows. `--examine` and `--detail` show a name AMD gave as AMD
+  has it.
+- A disk's write cache that the AMD software turned off or on (kept in the disk's label) is set so by `mdmon`, as
+  the AMD driver does at each start; before, a cache turned off for AMD stayed on under Linux. NVMe is left alone.
+- `--examine` and `--detail` give AMD's states, tasks, attributes and task priority in words.
+
+**Fixed.**
+- A volume the AMD driver was zeroing (`rcadm -C -z`) and left unfinished ran read-write as a RAID1 or RAID0, and the
+  AMD driver, going on later, would zero what Linux had written. Now md initializes a RAID1, RAID10 or RAID5 left so
+  from where the zeroing got to; a RAID0 or Volume is read-only.
+- A copy of a member (dd, a cloning tool) carries its DeviceID, and mdadm took whichever of the two it read first:
+  with the device names swapped at the next boot the volumes ran on the stale one (in a VM: RAID1 mirrors apart, a
+  RAID0's data lost); `--add` of a copy gave it the DeviceID of the disk in service, and `--remove` of a copy took
+  the spare role from its original. Now the newer configuration wins, then the disk md runs, then the one the
+  DeviceID was made for (by its serial number, as the BIOS finds it), and `mdmon` makes the copy older; `--add`
+  makes a copy a new disk. The Windows driver takes the disk on the lower port, a copy too: detach or wipe copies.
+- A configuration last written by AMD's Linux driver, its disks coming one by one: a disk serving only RAID0 or
+  Volume volumes that came after `mdmon` started was kept out of them for good, and they did not start.
+- A global spare the Windows driver lost while running and got back was never rebuilt onto: mdadm kept the
+  untyped record Windows gave it. It is made a RAID disk again, as both AMD drivers do.
+- `--grow --level=0` of a RAID10 or RAID1 alone in its container was refused only after one member of each mirror
+  was taken out, leaving it degraded for nothing (mdadm's `Grow.c`; by the code, IMSM the same with two volumes).
+- An uninitialized RAID5 missing a member started only with `--force` (the AMD drivers run it Critical): a root on
+  it booted in Windows but not in Linux. It now starts unless the bitmap shows a crash.
+- A RAID10 growing in place or a RAID0 becoming a RAID10, a member failed, the system down before the end: the volume
+  came back read-only for good. A new mirror missing when such a RAID0 was started held it for good. Both now go on
+  degraded, as with the AMD driver.
+- Common code of mdadm, for any external metadata (IMSM too): a member array left read-only without `mdmon` when
+  another process held its container as it started; two mdadm at once reading md's `metadata_version` with an extra
+  newline (a race in md: `--grow` refused, an empty line in `--detail --export`); a spare that came while mdadm held
+  the monitor off detaching a member array from its container (by the code); a late `--grow` reshape manager
+  managing an array stopped and assembled again under its name (for AMD: its window, `sync_max` and AMD's log of the
+  migration on the new array; for IMSM: its window reset, the container unfrozen); a reshape held at its start up
+  to 30 s; IMSM reading past a buffer, and `mdmon` able to fail the wrong disk, for a container stopped midway
+  through a migration that adds disks; an `mdmon` stack that glibc refuses and replaces with 8 MiB of locked memory
+  (12.4 MiB locked, now 4.4).
+
+**Packaging.**
+- `md-bitmap-ext-dkms` and `packaging/dkms/install.sh` built nothing for kernels with `+` after the number, as
+  Debian's (`7.3.4+deb13-amd64`, backports): they build for them now.
+- Its bases cover 6.18.57 to 6.18.66 and 7.3.0 to 7.3.7: 6.18.66 and 7.3.7 have the `drivers/md` files of 6.18.65
+  and 7.3.6 (the `md.c` of 6.18.66 lacks the raid10 fix above).
+- The patch and the series apply to upstream mdadm `2a52d0ba` (mdadm-4.6-143, 27 November 2026) instead of
+  `4cd7d33c`; upstream moved its udev rules into `udev/`, the AMD handler relies on none of the changes, and
+  `make install` installs the same files. The package gives mdadm `4.6.r143.g2a52d0ba` (`provides=mdadm`).
+
+**Known issues.**
+- On kernels before 7.3 the workaround starts the reshape manager some 50 ms after the reshape instead of about 1
+  ms. A native array whose chunk or layout is changed with `--backup-file`, stopped in that moment, is then refused
+  by `mdadm --assemble --backup-file` ("Failed to restore critical section for reshape, sorry."); the data are
+  intact, `--invalid-backup` assembles it. mdadm alone has the same, narrower window. AMD takes no backup file.
+- By the code, a read in the moment a RAID10 reshape starts may still go to the wrong place on those kernels (the
+  workaround holds writes only; not seen in the tests, nothing is written wrong by it).
+- After the container's UUID changed: a container line with no volume lines cannot be followed; a spare or a free
+  disk that comes at boot before the members is left out of the container (with `AUTO -all`) until `mdadm.conf` is
+  updated. After deleting a volume from the middle, make the `ARRAY` lines again: the later ones change `member=`.
+- Otherwise as before.
+
+**Tests.** Stage 53: a RAID10 chunk change with a write held right at its start (needs `strace`). Stage 74:
+`mdadm.conf` of `-Es` or `-Ds` after the container UUID moved, through `-As` and `-I` (1.6.4 fails). Stages 5, 7, 10,
+21, 23, 31, 38, 53 and 54 check the new behaviour where they checked a refusal. 865 checks in 87 stages, all pass in
+a VM with the emulated AMD controllers (kernel 6.12). Most new features are not in this suite yet: they were tried
+with a larger set of stages of the project on the same VM (1122 checks, all pass).
+
+**Checked.**
+- On real hardware (the test machine, a build of this release before its last fixes): `--kill-subarray` of a
+  volume with two running volumes after it, which were renumbered while running; a disk freed with `--remove` and
+  `--zero-superblock`: the BIOS menu showed it New, Delete Array of its Non-RAID array made it Ready with the same
+  DeviceID, and `--add` made it a global spare again. With this release (packages 1.6.5-1, kernels 7.3.6 and
+  6.18.66 LTS with `md_mod` from `md-bitmap-ext-dkms`): the stripe size of a RAID10 of two HDDs and two SSDs and
+  of a RAID0 of two HDDs changed 64 <-> 128 KiB while each was being written all over, once on 7.3.6 and six
+  times on 6.18.66: every sector as written, `md` check clean; then the BIOS menu showed both Normal with 128KB,
+  and Windows (driver 9.3.3.218) showed them Healthy and read every MiB right.
+- In emulation (the board's firmware in QEMU), the BIOS menu: hidden volumes Hidden; `-x` spares Dedicated, disks
+  added without `mdmon` or under `POLICY` Global, a RAID0 made a RAID10 or volumes rebuilt onto them Normal; a
+  replacement Critical midway, Normal at the end, the disk replaced Ready; RAIDABLE → RAID0 Transform midway;
+  RAID10 → RAID0, RAIDABLE → RAID0, a RAID0 of another stripe size, a grown Volume and a re-created volume
+  Normal; a RAID5 assembled with `--force` Critical; a freed disk, or one `mdadm --monitor` gave to an md array,
+  New. The firmware reads all members of a grown Volume, and takes the original, not a copy.
+- AMD's Linux driver (rcraid 9.3.3-00302) in emulation: hidden volumes and the scan setting, both ways; it reads each
+  mirror from the member set as preferred; zeroed volumes Normal, its check clean; RAID10 → RAID0, a grown Volume,
+  renumbered volumes and a re-created one Normal with their data; RAIDABLE → RAID0 and RAID0 stripe size changes
+  (2 and 3 disks, both directions) and a RAID1 replacement, stopped midway by one side and finished by the other,
+  the data the same; names both ways; it sets the disk write cache by the label, as `mdmon` now does.
+- The Windows driver 9.3.3.218 in a VM: hidden volumes, the scan setting, `-x` spares and spares added without
+  `mdmon`, RAID10 → RAID0, renumbered volumes, zeroed volumes, a volume assembled with `--force` (Critical), a
+  re-created volume, a freed disk (New), a disk Windows had marked non-RAID and mdadm added (Windows rebuilt a RAID1
+  onto it); finished by Linux: RAID0 stripe size, RAIDABLE → RAID0, `--replace --with`, a name, Prefer Read; cut
+  off by a power cut and finished by Windows: a replacement, RAIDABLE → RAID0, a RAID0 stripe size change. Data the
+  same both ways, `md` check clean.
+- In a VM (kernel 6.12, the emulated AMD controllers): the project's fuller test set all pass; its stages for these
+  changes fail on the code before them. Under AddressSanitizer and UBSan (the whole set on a build before the last
+  fixes, the stages they touch on the release): no reports. On a Debian kernel 7.3.4 with the md bitmap module from
+  DKMS, the set before the `mdadm.conf` change: all pass, Volume included. The upstream test suite on `2a52d0ba`: 69
+  pass, 0 fail, 1 skipped, as for 1.6.4; of the 40 long reshape tests its CI leaves out, 39 pass and
+  `07changelevelintr` fails now and then, as it does without the patch. `mdadm.conf` after the UUID changed, on loop
+  devices: `--assemble --scan`, `-I` with and without `AUTO`, two AMD containers, each volume on its own container;
+  with the UUID unchanged the same output as before.
+  Booting in a VM through the board's firmware after the container's UUID changed, the old `mdadm.conf` in the
+  initramfs: Debian 13 (initramfs-tools), Fedora (dracut) and Arch (mkinitcpio) boot with the root volume under
+  its old name (1.6.4: Debian and Fedora stop in the emergency shell, Arch names it `<volume>_0`). The message is
+  on the initramfs console; the system journal has it on Arch only with `rd.udev.log_level=debug`.
+- Not tried on real hardware: the rest of this release (on 6.18.66 the race the workaround closes is narrow: the
+  runs above show no harm, not the bug). Not tried:
+  the Windows driver with a grown Volume, `POLICY` spares or the write cache; AMD's Linux driver with `--with` and
+  `POLICY` or `--monitor` spares; NVMe with `--replace` and copies; the kernel workaround on 6.1 and 6.6.
+
 ## 1.6.4 — 2026-11-26
 
 **Fixed.**

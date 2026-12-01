@@ -1,0 +1,80 @@
+From 95d629eefd6e9a8dcb918611a5f4ac8220d1c812 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 06:09:56 +0500
+Subject: [PATCH 084/145] mdmon: a monitor stack the C library takes
+
+clone_monitor() asks pthread_create() for a stack of 4096 bytes and does
+not look at what pthread_attr_setstacksize() says.  That is below
+PTHREAD_STACK_MIN of glibc (16384): glibc refuses it, and the monitor
+runs on the default stack, RLIMIT_STACK - 8 MiB, all of it populated and
+locked by mlockall(MCL_FUTURE) before: of the 12.4 MiB mdmon locks
+(VmLck), 8 are that stack.  musl takes it, rounded up to a page with
+the thread's TLS: 7968 bytes of stack for a static mdmon on x86-64.
+The monitor's deepest path is at its exit - wait_and_act() ->
+open_dev_excl() -> devnm2devid(), PATH_MAX on the stack, then snprintf
+-: 6.2 KiB by gcc -fcallgraph-info on musl, and an mdmon built so went
+6056 bytes deep in a test.  The path is the same for every metadata
+format: 4096 is not enough, only the rounding of musl keeps it working.
+
+Ask for 64 KiB (or PTHREAD_STACK_MIN, if larger): with glibc mdmon then
+locks 4.4 MiB.  A failure of pthread_create() and of the attribute calls
+is returned as -1 with errno, as the caller expects (it tested for a
+negative value; pthread_create() returns a positive one).
+
+The clone() path without USE_PTHREADS keeps its static 4096 bytes.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdmon.c | 27 +++++++++++++++++++++------
+ 1 file changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/mdmon.c b/mdmon.c
+index 2fc92bb8..ae7e4ea8 100644
+--- a/mdmon.c
++++ b/mdmon.c
+@@ -88,6 +88,14 @@ static void *run_child(void *v)
+ 	return 0;
+ }
+ 
++/*
++ * The monitor's stack.  mlockall() locks all of it, so it is small - but it
++ * must be one the C library takes (at least PTHREAD_STACK_MIN) and hold
++ * the monitor's deepest path: wait_and_act() -> open_dev_excl() ->
++ * devnm2devid(), with a PATH_MAX buffer, and printf below it.
++ */
++#define MONITOR_STACK_SIZE (64 * 1024)
++
+ static int clone_monitor(struct supertype *container)
+ {
+ 	pthread_attr_t attr;
+@@ -96,14 +104,21 @@ static int clone_monitor(struct supertype *container)
+ 
+ 	mon_tid = -1;
+ 	pthread_attr_init(&attr);
+-	pthread_attr_setstacksize(&attr, 4096);
+-	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+-	rc = pthread_create(&thread, &attr, run_child, container);
+-	if (rc)
+-		return rc;
++	rc = pthread_attr_setstacksize(&attr,
++				       max(MONITOR_STACK_SIZE,
++					   (int)PTHREAD_STACK_MIN));
++	if (rc == 0)
++		rc = pthread_attr_setdetachstate(&attr,
++						 PTHREAD_CREATE_DETACHED);
++	if (rc == 0)
++		rc = pthread_create(&thread, &attr, run_child, container);
++	pthread_attr_destroy(&attr);
++	if (rc) {
++		errno = rc;
++		return -1;
++	}
+ 	while (mon_tid == -1)
+ 		sleep_for(0, USEC_TO_NSEC(10), true);
+-	pthread_attr_destroy(&attr);
+ 
+ 	mgr_tid = syscall(SYS_gettid);
+ 
+-- 
+2.47.3
+

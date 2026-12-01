@@ -1,0 +1,257 @@
+From 52b8abbfd6f73cf96c4330c0dc0ce697c920e29b Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 02:53:42 +0500
+Subject: [PATCH 107/145] super-amd: --examine shows deleted volumes the ring
+ still has, and how to recreate them
+
+A volume deleted by mistake - in the BIOS menu, in RAIDXpert2, with
+mdadm --kill-subarray - keeps its data: AMD's way to get it back is to
+create it again on the same disks, as large, leaving the data alone
+(User Guide, table 38 "Recreate a Deleted Array"; rcadm -C
+--leave-existing-data).  rcraid 9.3.3-00302 writes then the LD it would
+create, its initialization recorded done, at the first free extent of
+each disk - what mdadm -C --assume-clean writes too: rcraid, rcraid.sys
+9.3.3.218 and the BIOS menu take such a volume NORMAL, its data as they
+were.  But the level, chunk, member order and size have to be the same,
+and nothing tells them once the volume is gone.
+
+The configuration ring of each disk keeps the packets before the
+deletion.  --examine now lists the volumes they have that the
+configuration does not, whose extents no volume has taken since, with
+the mdadm -C command that makes each again where it was - or why -C
+would not: a member's disk gone, or free space before a member that -C
+would take instead (another deleted volume to recreate first).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 200 ++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 200 insertions(+)
+
+diff --git a/super-amd.c b/super-amd.c
+index b4d91efb..7f817e25 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -804,6 +804,12 @@ static void amd_kmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)))
+ static int amd_disk_serial(int fd, unsigned char *sn);
+ static __u64 amd_serial_hash(const unsigned char *sn);
+ static void amd_force_volumes(struct supertype *st);
++static int amd_extent_overlap(struct amd_super *super, __u64 id,
++			      unsigned long long start, unsigned long long len,
++			      unsigned long long *end);
++static unsigned long long amd_free_extent(struct amd_super *super,
++					  struct amd_disk *d,
++					  unsigned long long size);
+ 
+ /*
+  * Checksum used by every RAIDCore structure: xor of 64-bit words, each
+@@ -6957,6 +6963,199 @@ static void amd_print_volume(struct amd_super *super, int vol)
+ 		       __le32_to_cpu(ld->task_priority));
+ }
+ 
++/* an element of LD @ld on disk @id overlaps [@at, @at + @len) */
++static int amd_ld_overlap(const struct amd_ld *ld, __u64 id,
++			  unsigned long long at, unsigned long long len)
++{
++	const struct amd_element *el = amd_ld_elements(ld);
++	int i;
++
++	for (i = 0; i < amd_ld_nel(ld); i++) {
++		unsigned long long o = __le64_to_cpu(el[i].allocated.offset);
++
++		if (__le64_to_cpu(el[i].id.id) == id && o < at + len &&
++		    at < o + __le64_to_cpu(el[i].allocated.size))
++			return 1;
++	}
++	return 0;
++}
++
++/* a copy of LD record @ld (parsed: amd_ld_size holds), to keep past its packet */
++static struct amd_ld *amd_ld_copy(const struct amd_ld *ld)
++{
++	struct amd_ld *copy = xmalloc(amd_ld_size(ld));
++
++	memcpy(copy, ld, amd_ld_size(ld));
++	return copy;
++}
++
++/*
++ * Why mdadm -C would not make deleted volume @v (an LD of an older packet
++ * of the ring) again where it was; NULL if it would.  AMD's way to get a
++ * deleted volume back is to create it again - the same disks, level and
++ * size - leaving the data alone ([UG] table 38 "Recreate a Deleted Array",
++ * rcadm -C --leave-existing-data): rcraid 9.3.3-00302 writes then the LD
++ * it would create, its initialization recorded done, at the first free
++ * extent of each disk, and so does mdadm -C --assume-clean (q26f2).  So
++ * each member's extent (free: amd_print_deleted) is to be the first free
++ * one on its disk of the size -C asks for - a whole number of MiB and the
++ * service area - and the disk in the configuration.
++ */
++static const char *amd_recreate_why(struct amd_super *super,
++				    const struct amd_vol *v)
++{
++	int i;
++
++	if (v->blocked || v->link)
++		return "mdadm does not run it as it was";
++	for (i = 0; i < v->nel; i++) {
++		const struct amd_element *el = &v->el[i];
++		__u64 id = __le64_to_cpu(el->id.id);
++		unsigned long long at = __le64_to_cpu(el->allocated.offset);
++		unsigned long long len = __le64_to_cpu(el->allocated.size);
++		unsigned long long data = __le64_to_cpu(el->user_data.size);
++		int p = amd_pd_index(super, id);
++		struct amd_disk d;
++
++		if (p < 0)
++			return "a member's disk has left the configuration";
++		if (__le64_to_cpu(el->user_data.offset) != at + AMD_SERVICE ||
++		    len != data + AMD_SERVICE || data % AMD_MIB ||
++		    data != __le64_to_cpu(v->el[0].user_data.size))
++			return "its members are not laid out as mdadm -C lays them out";
++		memset(&d, 0, sizeof(d));
++		d.device_id = id;
++		d.sectors = __le64_to_cpu(super->pd[p]->capacity);
++		if (amd_free_extent(super, &d, len) != at)
++			return "mdadm -C would put a member elsewhere: free space before it";
++	}
++	return NULL;
++}
++
++/* the mdadm -C options that make volume @v again (amd_recreate_why) */
++static void amd_print_recreate(const struct amd_vol *v, const char *name,
++			       const struct amd_disk *disk)
++{
++	unsigned long long mib = __le64_to_cpu(v->el[0].user_data.size) / AMD_MIB;
++	int i;
++
++	printf("            Recreate : mdadm -C /dev/md/%s -e amd", name);
++	if (v->single)
++		printf(" -l1 -n1 --force");
++	else if (v->level == LEVEL_LINEAR)
++		printf(" -l linear -n%d -z %lluM", v->nel, mib);
++	else if (v->level == 1)
++		printf(" -l1 -n%d -z %lluM", v->nel, mib);
++	else
++		printf(" -l%d -n%d -c %d -z %lluM", v->level, v->nel,
++		       v->chunk_sectors / 2, mib);
++	printf(" --assume-clean");
++	for (i = 0; i < v->nel; i++) {
++		__u64 id = __le64_to_cpu(v->el[i].id.id);
++
++		if (id == disk->device_id && disk->devname)
++			printf(" %s", disk->devname);
++		else
++			printf(" <disk %016llx>", (unsigned long long)id);
++	}
++	printf("\n                       (the disks in this order; mdadm -E of a disk shows its Device ID)\n");
++}
++
++/*
++ * Volumes the configuration no longer has that the ring of this disk still
++ * has, for --examine: the last packet each is in, and how mdadm -C makes it
++ * again over its data (amd_recreate_why).  Not one whose extents another
++ * volume has taken since, its data gone - nor an older one where a volume
++ * listed lay: deleted, made again, deleted again, the newest is the one.
++ * In a section of its own, no line in it like a volume's ("[name]:",
++ * "Member", "State"): what reads --examine for the volumes is not to
++ * find them.
++ */
++static void amd_print_deleted(struct amd_super *super)
++{
++	struct amd_disk *disk = super->disks;
++	__u32 size = disk->packet_size;
++	struct amd_packet_header *h;
++	struct amd_ld *listed[AMD_MAX_VOL];
++	__u64 seen[AMD_MAX_VOL];
++	int fd, step, nseen = 0, nlisted = 0;
++
++	fd = amd_dev_open(disk->major, disk->minor, O_RDONLY);
++	if (!is_fd_valid(fd))
++		return;
++	h = amd_read_packet_at(fd, disk->packet_lba, size);
++	for (step = 0; h && step < AMD_RING_END - AMD_RING_LBA; step++) {
++		struct amd_super *one;
++		int vol, i, j;
++
++		h = amd_ring_prev(fd, h, &size);
++		if (!h)
++			break;
++		one = xcalloc(1, sizeof(*one));
++		one->packet = h;
++		one->packet_len = size;
++		amd_parse_packet(one);
++		for (vol = 0; vol < one->nvol; vol++) {
++			const struct amd_vol *v = &one->vol[vol];
++			__u64 id = __le64_to_cpu(v->ld->id.id);
++			char name[AMD_NAME_LEN + 1];
++			const char *why;
++			unsigned long long end;
++			int taken = 0;
++
++			for (i = 0; i < super->nvol &&
++			     __le64_to_cpu(super->vol[i].ld->id.id) != id; i++)
++				;
++			for (j = 0; j < nseen && seen[j] != id; j++)
++				;
++			if (i < super->nvol || j < nseen || nseen == AMD_MAX_VOL)
++				continue;
++			seen[nseen++] = id;
++			for (i = 0; i < v->nel; i++) {
++				__u64 eid = __le64_to_cpu(v->el[i].id.id);
++				unsigned long long at, len;
++
++				at = __le64_to_cpu(v->el[i].allocated.offset);
++				len = __le64_to_cpu(v->el[i].allocated.size);
++				taken |= amd_extent_overlap(super, eid, at, len, &end);
++				for (j = 0; j < nlisted; j++)
++					taken |= amd_ld_overlap(listed[j], eid, at, len);
++			}
++			if (taken)
++				continue;
++			if (!nlisted)
++				printf("\n  Deleted volumes the configuration ring has:\n");
++			listed[nlisted++] = amd_ld_copy(v->ld);
++			amd_volume_name(v->ld, name, sizeof(name));
++			printf("  %s: %s (0x%x), %u x %u, LD %016llx, last in generation %llu\n",
++			       name[0] ? name : "(no name)",
++			       amd_ld_type_name(__le32_to_cpu(v->ld->device_type)),
++			       __le32_to_cpu(v->ld->device_type),
++			       __le32_to_cpu(v->ld->first_count),
++			       __le32_to_cpu(v->ld->second_count),
++			       (unsigned long long)id,
++			       (unsigned long long)__le64_to_cpu(h->generation) + 1);
++			for (i = 0; i < v->nel; i++)
++				printf("         Element %3d : %016llx offset %llu size %llu%s\n",
++				       i, (unsigned long long)__le64_to_cpu(v->el[i].id.id),
++				       (unsigned long long)__le64_to_cpu(v->el[i].user_data.offset),
++				       (unsigned long long)__le64_to_cpu(v->el[i].user_data.size),
++				       __le64_to_cpu(v->el[i].id.id) == disk->device_id ?
++				       " <- this disk" : "");
++			why = amd_recreate_why(super, v);
++			if (why)
++				printf("            Recreate : not with mdadm -C: %s\n", why);
++			else
++				amd_print_recreate(v, name[0] ? name : "recreated", disk);
++		}
++		free(one);
++	}
++	free(h);
++	close(fd);
++	while (nlisted > 0)
++		free(listed[--nlisted]);
++}
++
+ static void examine_super_amd(struct supertype *st, char *homehost)
+ {
+ 	struct amd_super *super = st->sb;
+@@ -7019,6 +7218,7 @@ static void examine_super_amd(struct supertype *st, char *homehost)
+ 		       " repaired with the next configuration mdmon or mdadm writes\n", i);
+ 	for (i = 0; i < super->nvol; i++)
+ 		amd_print_volume(super, i);
++	amd_print_deleted(super);
+ }
+ 
+ static void brief_examine_super_amd(struct supertype *st, int verbose)
+-- 
+2.47.3
+

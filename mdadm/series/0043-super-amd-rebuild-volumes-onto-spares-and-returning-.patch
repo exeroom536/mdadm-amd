@@ -1,7 +1,7 @@
-From f98413aafc10737c0444a612f7c378f7fc1ab8ec Mon Sep 17 00:00:00 2001
+From ae643e0a7a70bb36a6618e64c88b6eb815ca5477 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:44 +0500
-Subject: [PATCH 43/62] super-amd: rebuild volumes onto spares and returning
+Subject: [PATCH 043/145] super-amd: rebuild volumes onto spares and returning
  members
 
 When a slot of a managed volume is out of service, mdmon gives md a disk

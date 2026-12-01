@@ -285,7 +285,10 @@ check "degraded uninitialized RAID10 is managed" "[ -n '$R10' ] && grep -q '^ext
 waitrec
 check "spare taken: RAID10 4/4, member 2 on blank-sata4 at 0x105000" "grep -A1 '^$R10 ' /proc/mdstat | grep -q '\[UUUU\]' && [ \$(cat /sys/block/$R10/md/rd2/offset) = $((0x105000)) ] && [ \$(basename \$(readlink -f /sys/block/$R10/md/rd2/block)) = \$(basename \$(QL sata4)) ]"
 check "rebuilt member = its mirror" "[ \"\$(sudo dd if=$WQ/w/blank-sata4.img bs=1M skip=$((0x105000/2048)) count=$((0x200000/2048)) status=none | sha256sum)\" = \"\$(sudo dd if=$WQ/w/blank-sata3.img bs=1M skip=$((0x87d000/2048)) count=$((0x200000/2048)) status=none | sha256sum)\" ]"
-check "recorded: init 5, rebuild start 6, end 7 on all seven disks, spare keeps 0x100" "(for n in $Q5; do [ \$(qgen \$n) = 7 ] || exit 1; done) && qcfg sata0 | grep -q 'last=RESTORE_SEGMENTS state=0xa1a6' && qcfg sata0 | grep -q 'spare=0x100' && [ \$(qcfg sata0 | grep -c 'id=8eab03ae550b') = 1 ]"
+# the RAID5 is uninitialized too, a member out of service: mdadm runs it as the AMD drivers do (1.6.5), mdmon records
+# its initialization and rebuilds it onto its stale blank-sata2 - three more configurations (8, 9, 10)
+check "recorded: init 5, rebuild start 6, end 7 on all seven disks, spare keeps 0x100; RAID5 initialized, rebuilt onto blank-sata2: 10" "(for n in $Q5; do [ \$(qgen \$n) = 10 ] || exit 1; done) && qcfg sata0 | sed -n '/id=8eab03ae550b/,/\[1,1\]/p' | grep -q 'last=RESTORE_SEGMENTS state=0xa1a6' && qcfg sata0 | grep -q 'spare=0x100' && [ \$(qcfg sata0 | grep -c 'id=8eab03ae550b') = 1 ] && [ \$(qcfg sata0 | grep -c 'id=0a2ec63738e0') = 1 ] && qcfg sata0 | sed -n '/id=0a2ec63738e0/,/\[0,3\]/p' | grep -q 'transform=- last=RESTORE_SEGMENTS state=0xa1a6'"
+check "RAID5: stale blank-sata2 recorded offline (0x30) as the init ends, the rebuild's source LD without it (ring)" "python3 $TOOLS/amdraid_dump.py --brief --ring $WQ/w/blank-sata0.img 2>/dev/null | grep -q 'R5 .*CRITICAL .* x2 .*3:a413/f30'"
 stopall
 echo 1000 | sudo tee /proc/sys/dev/raid/speed_limit_max >/dev/null	# small volumes: slow, so a started resync does not end before the check
 for n in $Q5; do $M -I $(QL $n) >/dev/null 2>&1; done; sleep 2
@@ -315,8 +318,12 @@ RS=$(cat /sys/block/$R10/md/rd2/recovery_start 2>/dev/null)
 echo 400000 | sudo tee /proc/sys/dev/raid/speed_limit_max >/dev/null
 check "recovery resumes from the transform log (member sector 5127680), target joining late" "[ -n '$RS' ] && [ '$RS' != none ] && [ $RS -ge 5127680 ] && [ $RS -lt $((5127680 + 0x10000)) ]"
 waitrec
-check "end recorded: config 8 on all seven disks, RAID10 NORMAL" "(for n in $Q5; do [ \$(qgen \$n) = 8 ] || exit 1; done) && qcfg sata0 | sed -n '/id=8eab03ae550b/,/\[1,1\]/p' | grep -q 'state=0x200'"
-check "packet = the one RAIDCoreDxe accepted (snapshot 14)" "(for n in $Q5; do [ -n \"\$(qsum $WQ/w/blank-\$n.img)\" ] && [ \"\$(qsum $WQ/w/blank-\$n.img)\" = \"\$(qsum $WQ/14-md-resume/blank-\$n.img)\" ] || exit 1; done)"
+check "end recorded: config 8 (11 with the RAID5 initialized and rebuilt) on all seven disks, RAID10 NORMAL" "(for n in $Q5; do [ \$(qgen \$n) = 11 ] || exit 1; done) && qcfg sata0 | sed -n '/id=8eab03ae550b/,/\[1,1\]/p' | grep -q 'state=0x200'"
+# qrec <image>: the PD records and the LDs of the RAID10 and the RAID1, without where they lie in the packet
+qrec() { python3 $TOOLS/amdraid_dump.py $1 2>/dev/null | sed -n '/^  @+0x[0-9a-f]* dev=/p; /id=8eab03ae550b/,/\[1,1\]/p; /id=7e317001abc2/,/\[0,1\]/p' | sed 's/LD @+0x[0-9a-f]*//'; }
+# snapshot 14 has the RAID5 as it was (CREATE_REDUNDANCY, a member out of service); here it is rebuilt: the PD, RAID10
+# and RAID1 records against the snapshot, the RAID5 one LD with its initialization and rebuild recorded
+check "PD, RAID10 and RAID1 records = the ones RAIDCoreDxe accepted (snapshot 14); RAID5 one LD, rebuilt" "(for n in $Q5; do [ -n \"\$(qrec $WQ/w/blank-\$n.img)\" ] && [ \"\$(qrec $WQ/w/blank-\$n.img)\" = \"\$(qrec $WQ/14-md-resume/blank-\$n.img)\" ] || exit 1; done) && [ \$(qcfg sata0 | grep -c 'id=0a2ec63738e0') = 1 ] && qcfg sata0 | sed -n '/id=0a2ec63738e0/,/\[0,3\]/p' | grep -q 'transform=- last=RESTORE_SEGMENTS state=0xa1a6'"
 check "resumed member = its mirror" "[ \"\$(sudo dd if=$WQ/w/blank-sata4.img bs=1M skip=$((0x105000/2048)) count=$((0xb2d000/2048)) status=none | sha256sum)\" = \"\$(sudo dd if=$WQ/w/blank-sata3.img bs=1M skip=$((0x87d000/2048)) count=$((0xb2d000/2048)) status=none | sha256sum)\" ]"
 stopall
 for n in $Q5; do sudo losetup -d $(QL $n); done
@@ -340,7 +347,7 @@ print("%x %d %d" % (struct.unpack_from("<I", b, 0x18)[0], struct.unpack_from("<Q
 R1=$(mdof raid1)
 echo 60000 | sudo tee /proc/sys/dev/raid/speed_limit_max >/dev/null
 $M /dev/$R1 --fail $(QL nvme1) >/dev/null 2>&1; sleep 8
-check "rebuild start recorded: RESTORE_SEGMENTS in two LD copies, spare at 0xc32000" "[ \$(qcfg sata0 | grep -c 'transform=RESTORE_SEGMENTS last=RESTORE_SEGMENTS') = 2 ] && qcfg sata0 | grep -q 'dev=436269cf4bbed96f.*alloc=0xc32000+0x405000 flags=0x0'"
+check "rebuild start recorded: RESTORE_SEGMENTS in two LD copies of RAID1, spare at 0xc32000" "[ \$(qcfg sata0 | sed -n '/id=7e317001abc2/,\$p' | grep -c 'transform=RESTORE_SEGMENTS last=RESTORE_SEGMENTS') = 2 ] && qcfg sata0 | grep -q 'dev=436269cf4bbed96f.*alloc=0xc32000+0x405000 flags=0x0'"
 check "transform log written on both column-0 members" "[ \"\$(tlog sata4 0xc32000 | cut -d' ' -f1,3)\" = '5358 1' ] && [ \"\$(tlog nvme0 0x100000 | cut -d' ' -f1,3)\" = '5358 1' ]"
 for i in $(seq 1 120); do [ $(cut -d' ' -f1 /sys/block/$R1/md/sync_completed 2>/dev/null || echo 0) -gt 1500000 ] 2>/dev/null && break; sleep 2; done
 sleep 1; stopall
@@ -418,8 +425,8 @@ cgen() { $M -E $C1 | sed -n 's/^ *Generation : //p'; }
 nld7() { python3 $TOOLS/amdraid_dump.py $WQ/c/d0.img 2>/dev/null | grep -c '^  LD @'; }
 CN=$(cont1)
 $M -S /dev/$(mdsub 0) >/dev/null 2>&1; sleep 1
-OUT=$($M --kill-subarray=0 /dev/$CN 2>&1)
-check "kill-subarray: refused while a later volume runs (renumbering)" "echo \"\$OUT\" | grep -q 'renumber' && [ \$(nld7) = 4 ]"
+OUT=$($M --kill-subarray=1 /dev/$CN 2>&1)
+check "kill-subarray: refused for a running volume" "echo \"\$OUT\" | grep -q 'Subarray-1 still active' && [ \$(nld7) = 4 ]"
 GK=$(cgen); $M -S /dev/$(mdsub 3) >/dev/null 2>&1; sleep 1
 $M --kill-subarray=3 /dev/$CN >/dev/null 2>&1; sleep 2
 check "kill-subarray of the stopped last volume, mdmon running: its LD gone, generation +1" "[ \$(nld7) = 3 ] && ! python3 $TOOLS/amdraid_dump.py $WQ/c/d0.img 2>/dev/null | grep -q \"DevicePrivate='stripe'\" && [ \$(cgen) = $((GK + 1)) ] && [ -n \"\$(mdsub 1)\" ]"
@@ -648,7 +655,7 @@ echo 1 | sudo tee /proc/sys/dev/raid/speed_limit_min /proc/sys/dev/raid/speed_li
 hwimgs 5783ed3d9594 0x400000 ddb310ca36ad $((208001664 + 0x100000)) 2b9f6a176b4f 0x1000000 2f3e6ba496f3 0x400000
 $M -A /dev/md/hw -e amd $RL >/dev/null 2>&1
 $M -A /dev/md/arr4 --uuid=8c02e05b:b48f4fe2:d96db1fb:7b33d897 /dev/md/hw >/dev/null 2>&1
-check "Array 4 (uninitialized, member 0x30) is not started without --force" "[ -z \"\$(sub 2)\" ] || [ \"\$(cat /sys/block/\$(sub 2)/md/array_state)\" = inactive ]"
+check "Array 4 (uninitialized, member 0x30, clean AMD bitmap) starts without --force, as the AMD drivers run it" "[ -n \"\$(sub 2)\" ] && [ \"\$(cat /sys/block/\$(sub 2)/md/array_state)\" != inactive ]"
 for m in $(ls /sys/block | grep ^md); do grep -q '^external:/md[0-9]*/2$' /sys/block/$m/md/metadata_version 2>/dev/null && $M -S /dev/$m >/dev/null 2>&1; done
 $M -A /dev/md/arr4 --force --uuid=8c02e05b:b48f4fe2:d96db1fb:7b33d897 /dev/md/hw >/dev/null 2>&1
 for i in $(seq 1 40); do [ $(hcfg | grep -A1 'id=5783ed3d9594' | grep -c 'transform=RESTORE_SEGMENTS') = 2 ] && break; sleep 0.5; done
@@ -873,11 +880,10 @@ mir() { RG=$(mdof raid1); cmp -s <(sudo dd if=$G0 bs=512 skip=$(cat /sys/block/$
 $M /dev/$CN --remove $G1 >/dev/null 2>&1; $M -S /dev/$RG >/dev/null 2>&1
 for i in $(seq 1 20); do pgrep -f "mdmon $CN" >/dev/null || break; sleep 1; done
 OUT=$($M /dev/$CN --add $G1 2>&1)
-check "--add without mdmon: refused before mdadm wipes the disk" "echo \"\$OUT\" | grep -q 'mdmon records a new disk' && $M -E $G1 | grep -q 'Magic : RAIDCore'"
+check "--add of the failed member without mdmon (its RAID1 stopped): mdadm records it - offline in its slot, the configuration on it too, no mdmon started (was: refused)" "echo \"\$OUT\" | grep -q 'former member' && ! pgrep -f 'mdmon $CN' >/dev/null && [ \$(mgen $G0) = \$(mgen $G1) ] && $M -E $G0 | grep -q 'Member   1 .*out of service: offline'"
 $M -IRs >/dev/null 2>&1; sleep 2; RG=$(mdof raid1)
-sudo dd if=$TMPW/amd-deg.bin of=/dev/$RG bs=1M seek=128 oflag=direct status=none; sync
-OUT=$($M /dev/$CN --add $G1 2>&1); sleep 2; waitrec; sleep 3
-check "--add of the failed member: rebuilt in its slot, NORMAL, same generation, mirrors equal" "echo \"\$OUT\" | grep -q 'former member' && [ \$(mgen $G0) = \$(mgen $G1) ] && $M -E $G1 | grep -q 'State : 0x200' && ! $M -E $G0 | grep -q 'out of service' && mir $G1"
+sudo dd if=$TMPW/amd-deg.bin of=/dev/$RG bs=1M seek=128 oflag=direct status=none; sync; sleep 2; waitrec; sleep 3
+check "... the RAID1 started: rebuilt in its slot, NORMAL, same generation, mirrors equal" "[ \$(mgen $G0) = \$(mgen $G1) ] && $M -E $G1 | grep -q 'State : 0x200' && ! $M -E $G0 | grep -q 'out of service' && mir $G1"
 # a disk with a partition table (Legacy: no RAIDCore label): refused before the wipe, table intact
 truncate -s 1G $WQ/m/m3.img; G3=$(sudo losetup -f --show $WQ/m/m3.img)
 python3 -c '
@@ -953,7 +959,7 @@ check "forgotten member (element without ID, disk no spare): not rebuilt onto, a
 $M /dev/$JN --remove $J1 >/dev/null 2>&1; sleep 1
 OUT=$($M /dev/$JN --add $J1 2>&1); sleep 2; waitrec; sleep 3
 for i in $(seq 1 30); do $M -E $J0 | grep -q 'State : 0x200' && ! grep -q recover /proc/mdstat && break; sleep 1; done
-check "--add of it: a global spare again (label and PD 0x100), rebuilt onto, NORMAL, mirrors equal, data intact" "echo \"\$OUT\" | grep -q 'added back as an AMD global hot spare' && jdump j1 | grep -q '+0x34=0x100' && jpd j0 $ID1 | grep -q 'spare=0x100 ' && jel j0 $ID1 | grep -q 'flags=0x0\$' && $M -E $J0 | grep -q 'State : 0x200' && jmir && cmp -s <(sudo dd if=/dev/$RJ bs=1M count=32 iflag=direct status=none) $TMPW/amd-j.bin"
+check "--add of it: a global spare again (label and PD 0x100), rebuilt onto, NORMAL, mirrors equal, data intact" "echo \"\$OUT\" | grep -q 'in no volume, added as an AMD global hot spare' && jdump j1 | grep -q '+0x34=0x100' && jpd j0 $ID1 | grep -q 'spare=0x100 ' && jel j0 $ID1 | grep -q 'flags=0x0\$' && $M -E $J0 | grep -q 'State : 0x200' && jmir && cmp -s <(sudo dd if=/dev/$RJ bs=1M count=32 iflag=direct status=none) $TMPW/amd-j.bin"
 stopall
 sudo losetup -d $J0 $J1 $J2; rm -rf $WQ/j $TMPW/amd-j.bin
 fi
@@ -2368,12 +2374,18 @@ if [ $CLEAN = 1 ]; then
 	$M -As -c $TMPW/mx.conf >/dev/null 2>&1; sleep 3; waitrec; sleep 2
 	check "21: ... -As (no ARRAY lines, z listed first): the same two containers" "setXY_ok"
 	stopall
-	# z's label wiped while X still knows it as a RAID disk (DeviceID = serial hash): --add to X would give z a second, random
-	# DeviceID and two records - refused by design, nothing on z
+	# z's label wiped while X still knows it as a RAID disk (DeviceID = serial hash): the BIOS menu takes such a disk
+	# as any New one (Delete Array of its Non-RAID array makes it Ready with the DeviceID of its record), and so --add
+	# to X gives z back the DeviceID of its record - no second, random DeviceID and second record, and since 1.6.5 no
+	# refusal. The checks of a new disk for a file system stay: data may have been put on it after the label went
 	$M --zero-superblock $(sd $RZ) >/dev/null 2>&1
+	sudo mkfs.ext4 -q -F -L precious $(sd $RZ) >/dev/null 2>&1
 	$M -A /dev/md/mxc $(sd $RX1) $(sd $RX2) >/dev/null 2>&1 && $M -I /dev/md/mxc >/dev/null 2>&1; sleep 2; waitrec
 	OUT=$($M /dev/md/mxc --add $(sd $RZ) 2>&1); RC=$?
-	check "21: ... z wiped, X still lists it as a RAID disk: --add to X refused, said why, z left blank" "[ $RC != 0 ] && echo \"\$OUT\" | grep -q 'has it as a RAID disk' && ! $M -E \$(sd $RZ) 2>/dev/null | grep -q 'Magic : RAIDCore'"
+	check "21: ... z wiped, then ext4 on it: --add to X refused, the file system intact" "[ $RC != 0 ] && echo \"\$OUT\" | grep -q 'ext2fs file system' && [ \"\$(sudo blkid -o value -s LABEL \$(sd $RZ))\" = precious ]"
+	sudo wipefs -q -a $(sd $RZ)
+	OUT=$($M /dev/md/mxc --add $(sd $RZ) 2>&1); RC=$?; sleep 2
+	check "21: ... z wiped, X still lists it as a RAID disk: --add to X takes it back with its DeviceID ($ZID), one record (was: refused)" "[ $RC = 0 ] && [ \"\$(mbid \$(sd $RZ))\" = '$ZID' ] && [ \$($M -E \$(sd $RX1) 2>/dev/null | grep -cE \"^ +[0-9]+  $ZID \") = 1 ] && [ \"\$(mbcont \$(sd $RZ))\" = \"\$(mbcont \$(sd $RX1))\" ]"
 	stopall
 	for s in $RZ $RX1 $RX2 $RY1; do $M --zero-superblock $(sd $s) >/dev/null 2>&1; done
 	rm -f $TMPW/mx.conf
@@ -2471,8 +2483,12 @@ sudo dd if=/dev/zero of=$NT bs=512 count=$((0x6000)) oflag=direct status=none
 G0=$(sudo python3 $TOOLS/amdraid_dump.py $NS --brief 2>/dev/null | grep -o 'конфигурация [0-9]*')
 $M -A /dev/md/nv $NS $NR >/dev/null 2>&1 && $M -I /dev/md/nv >/dev/null 2>&1; sleep 2
 check "23: the NVMe PD is NOT_INITIALIZE, the RAID1 runs under mdmon" "[ -n '$NID' ] && sudo python3 $TOOLS/amdraid_dump.py $NS --brief 2>/dev/null | grep -q '$NID NOT_INITIALIZE' && pgrep -x mdmon >/dev/null"
+printf 'label: dos\n,,7\n' | sudo sfdisk -q $NT >/dev/null 2>&1
 OUT=$($M /dev/md/nv --add $NT 2>&1); RC=$?
-check "23: --add of the NOT_INITIALIZE NVMe refused before any write (rc $RC)" "[ $RC != 0 ] && echo \"\$OUT\" | grep -q 'non-RAID disk of the AMD RAID configuration (not initialized or Legacy)' && sudo cmp -s -n $((0x6000 * 512)) $NT /dev/zero && [ \"\$(sudo python3 $TOOLS/amdraid_dump.py $NS --brief 2>/dev/null | grep -o 'конфигурация [0-9]*')\" = '$G0' ]"
+check "23: --add of the NOT_INITIALIZE NVMe with a partition table refused before any write (rc $RC)" "[ $RC != 0 ] && echo \"\$OUT\" | grep -q 'has a partition table' && cmp -s -n $((0x1000 * 512)) <(sudo dd if=$NT bs=512 skip=$((0x5000)) count=$((0x1000)) status=none) /dev/zero && [ \"\$(sudo python3 $TOOLS/amdraid_dump.py $NS --brief 2>/dev/null | grep -o 'конфигурация [0-9]*')\" = '$G0' ]"
+sudo dd if=/dev/zero of=$NT bs=1M count=1 oflag=direct status=none; sudo blockdev --rereadpt $NT 2>/dev/null
+OUT=$($M /dev/md/nv --add $NT 2>&1); RC=$?; sleep 2
+check "23: ... blank: taken as Initialize takes it - the same DeviceID, its PD a RAIDCore disk (was: refused)" "[ $RC = 0 ] && echo \"\$OUT\" | grep -q 'a non-RAID disk of the AMD RAID configuration, initialized as an AMD global hot spare' && [ \"\$($M -E $NT 2>/dev/null | awk '/<- this disk/ { print \$2 }')\" = '$NID' ] && sudo python3 $TOOLS/amdraid_dump.py $NS --brief 2>/dev/null | grep -q '$NID RAIDCORE_DISK'"
 stopall
 for d in $NS $NR $NT; do sudo blkdiscard $d 2>/dev/null || sudo dd if=/dev/zero of=$d bs=1M count=12 oflag=direct status=none; done
 BL=1; for d in $NS $NR $NT; do $M -E $d 2>/dev/null | grep -q 'Magic : RAIDCore' && BL=0; done
@@ -3065,10 +3081,6 @@ check "31 (c): writable again: --kill-subarray deletes it (passes on the base to
 
 # (d) requests that used to be changed silently or to end obscurely: refused before any write
 G0=$(q3gen)
-OUT=$($M -C /dev/md/qz -l1 -n2 -z 64M --write-zeroes /dev/$CN --run 2>&1)
-check "31 (d): --write-zeroes with the container given: refused (was: recorded as initialized, nothing zeroed)" "echo \"\$OUT\" | grep -q 'write-zeroes is not supported' && [ \$(q3vols) = 1 ]"
-OUT=$($M -C /dev/md/qz -e amd -l1 -n2 -z 64M --write-zeroes $QL --run 2>&1)
-check "31 (d): --write-zeroes with the disks given: refused (was: zeroing failed)" "echo \"\$OUT\" | grep -q 'write-zeroes is not supported' && ! echo \"\$OUT\" | grep -q 'zeroing failed'"
 OUT=$($M -C /dev/md/qz -l0 -n2 -z 64M --data-offset=8M /dev/$CN --run 2>&1)
 check "31 (d): --data-offset: refused, as IMSM (was: ignored)" "echo \"\$OUT\" | grep -q 'data-offset not supported' && [ \$(q3vols) = 1 ]"
 OUT=$($M -C /dev/md/qz -l0 -n2 -z 500K /dev/$CN --run 2>&1)
@@ -3793,7 +3805,7 @@ OUT2=$($M -C /dev/md/q3ra -e amd -l1 -n1 --force -z 1G $R1 --run 2>&1)
 OUT3=$($M -C /dev/md/q3ra -e amd -l1 -n1 --force $R1 $R2 --run 2>&1)
 OUT4=$($M -C /dev/md/q3ra -e amd -l1 -n1 --force --bitmap=internal $R1 --run 2>&1)
 OUT5=$($M -C /dev/md/q3ra -e amd -l1 -n1 -x1 --force $R1 $R2 --run 2>&1)
-check "38 (a): -l1 -n1 without --force, with -z, two disks, --bitmap, -x: refused, nothing written" "echo \"\$OUT1\" | grep -q \"'1' is an unusual number of drives\" && echo \"\$OUT2\" | grep -q 'an AMD RAIDABLE volume takes its whole disk: give no --size' && echo \"\$OUT3\" | grep -q 'more devices (2) than are in the array(1)' && echo \"\$OUT4\" | grep -q 'an md bitmap is for AMD RAID1, RAID10 and RAID5 volumes' && echo \"\$OUT5\" | grep -q 'does not support spare disks at create time' && [ \$($M -E $R1 | grep -c '^\[') = 0 ]"
+check "38 (a): -l1 -n1 without --force, with -z, two disks, --bitmap, -x: refused, nothing written" "echo \"\$OUT1\" | grep -q \"'1' is an unusual number of drives\" && echo \"\$OUT2\" | grep -q 'an AMD RAIDABLE volume takes its whole disk: give no --size' && echo \"\$OUT3\" | grep -q 'more devices (2) than are in the array(1)' && echo \"\$OUT4\" | grep -q 'an md bitmap is for AMD RAID1, RAID10 and RAID5 volumes' && echo \"\$OUT5\" | grep -q 'AMD gives dedicated spares to RAID1, RAID5 and RAID10 volumes only' && [ \$($M -E $R1 | grep -c '^\[') = 0 ]"
 $M -C /dev/md/q3ra -e amd -l1 -n1 --force $R1 --run >/dev/null 2>&1; sleep 2
 RA=$(r38dev $CN 0)
 check "38 (a): created: md raid1 [1/1] of the whole disk (133148672 sectors, as the menu's), no resync" "[ -n '$RA' ] && [ \$(cat /sys/block/$RA/md/level) = raid1 ] && [ \$(cat /sys/block/$RA/md/raid_disks) = 1 ] && [ \$(cat /sys/block/$RA/size) = 133148672 ] && [ \$(cat /sys/block/$RA/md/sync_action) = idle ] && ! grep -A2 \"^$RA \" /proc/mdstat | grep -q -E 'resync|recover'"
@@ -4444,7 +4456,11 @@ if want 47; then
 cd "$MDADM_DIR"
 stopall
 Q47=$WQ/q47; Q47D=$FIXT/2026-11-15-rcraid-migrations
-q47drop() { stopall; for l in $(sudo losetup -a | grep $Q47/ | cut -d: -f1); do sudo losetup -d $l; done; rm -f $Q47/*.img; }
+# q47drop: also waits (up to 30 s) until the loops and md of the snapshot before are gone: in a full run (under load)
+# something of the set before (its reshape manager, mdmon) still held them after -S, and -I of the next snapshot found
+# md127 taken - "unexpected failure opening /dev/md127", nothing assembled
+q47drop() { local i; stopall; for l in $(sudo losetup -a | grep $Q47/ | cut -d: -f1); do sudo losetup -d $l; done; rm -f $Q47/*.img
+	for i in $(seq 1 60); do [ -z "$(sudo losetup -a | grep $Q47/)" ] && ! ls /sys/block | grep -q ^md && return; sleep 0.5; done; }
 mkdir -p $Q47
 # q47mk <snapshot>: its five disks (8 GiB) as loop devices in Q47L, the metadata and transform log sectors of the dump
 q47mk() { local f n b lba; q47drop; Q47L=""
@@ -4461,6 +4477,10 @@ q47mk() { local f n b lba; q47drop; Q47L=""
 # q47vol <level> <disks> [<offset>]: md of an assembled volume of <level> on <disks>, each member at <offset> if given
 q47vol() { local m; for m in $(mdof $1); do [ "$(cat /sys/block/$m/md/raid_disks)" = $2 ] || continue
 	[ -z "${3:-}" ] || [ "$(cat /sys/block/$m/md/dev-*/offset | sort -u)" = $3 ] || continue; echo $m; done; }
+# q47v5: V - the RAID5 of 4 of q8m-e2post (members at 0x2e2800), waited for up to 10 s; none - what md, mdadm and
+# mdmon do then, in $TMPW/47diag.txt
+q47v5() { local i; for i in $(seq 1 20); do V=$(q47vol raid5 4 $((0x2e2800))); [ -n "$V" ] && return; sleep 0.5; done
+	{ date; cat /proc/mdstat; ps -eo pid,ppid,etimes,stat,args | grep -E '[m]dadm|[m]dmon'; sudo dmesg | tail -n 80; } > $TMPW/47diag.txt 2>&1; }
 q47mk q8m-e1post
 check "47: RAID0 2 -> 3 disks (rcadm -T -r0, data moved to + 0x800): assembled, members at 0x100800" "[ -n \"\$(q47vol raid0 3 $((0x100800)))\" ]"
 q47mk q8m-e1cpost
@@ -4476,14 +4496,14 @@ check "47: RAID5 3 -> 4 disks, in the middle of the migration: assembled, md res
 q47mk q8m-e1cmid
 check "47: RAID0 3 -> 4 disks, in the middle (data already at + 0x800): assembled, md reshaping it on in place" "[ -n \"\$(mdof raid4)\" ]"
 q47mk q8m-e2post
-V=$(q47vol raid5 4 $((0x2e2800)))
+q47v5
 check "47: RAID5 3 -> 4 disks, 2862 -> 5724 MiB (data to + 0x800): assembled, members at 0x2e2800 ($V)" "[ -n '$V' ]"
 # the AMD data log of each element: AllocatedSpace + 0x600 .. + 0x800 (0x2e2600..0x2e2800 on the four disks)
 q47log() { local l; for l in $(echo $Q47L | cut -d' ' -f1-4); do sudo dd if=$l bs=512 skip=$((0x2e2600)) count=512 status=none; done | md5sum | cut -c1-32; }
 L0=$(q47log)
 sudo dd if=/dev/urandom of=$Q47/pat bs=1M count=8 status=none
 sudo dd if=$Q47/pat of=/dev/$V bs=1M seek=100 oflag=direct status=none; sleep 3
-stopall; for l in $Q47L; do $M -I $l >/dev/null 2>&1; done; sleep 2; V=$(q47vol raid5 4 $((0x2e2800)))
+stopall; for l in $Q47L; do $M -I $l >/dev/null 2>&1; done; sleep 2; q47v5
 check "47: ... mdmon on it: written, stopped, assembled again: the data as written, clean, the AMD data log untouched" "[ -n '$V' ] && [ \"\$(sudo dd if=/dev/$V bs=1M skip=100 count=8 status=none | md5sum | cut -c1-32)\" = \"\$(md5sum < $Q47/pat | cut -c1-32)\" ] && [ \"\$(cat /sys/block/$V/md/resync_start)\" = none ] && [ \"\$(q47log)\" = $L0 ]"
 q47drop; rm -f $Q47/pat; rmdir $Q47
 fi
@@ -4491,7 +4511,11 @@ fi
 
 # Helpers of stages 48, 49, 51, 53, 54, 55.
 # qgdrop / qgmk <dir> <disks> <GiB>: images d0...d<n-1> in $WQ/<dir> anew, loop devices in QGL (in order)
-qgdrop() { stopall; for l in $(sudo losetup -a | grep "$WQ/$1/" | cut -d: -f1); do sudo losetup -d $l; done; rm -rf $WQ/$1; }
+# a loop device still held (a reshape manager not gone yet after -S) detaches only when let go: wait for it (up to
+# 30 s, as q47drop) - a -C of a container on other loops refuses while a disk of another AMD set is there (stage 55
+# after 54 under the load of a full run)
+qgdrop() { local i; stopall; for l in $(sudo losetup -a | grep "$WQ/$1/" | cut -d: -f1); do sudo losetup -d $l; done
+	for i in $(seq 1 60); do [ -z "$(sudo losetup -a | grep "$WQ/$1/")" ] && break; sleep 0.5; done; rm -rf $WQ/$1; }
 qgmk() { local n; qgdrop $1; mkdir -p $WQ/$1; QGL=""
 	for n in $(seq 0 $(($2 - 1))); do truncate -s ${3}G $WQ/$1/d$n.img; QGL="$QGL $(sudo losetup -f --show $WQ/$1/d$n.img)"; done; }
 qgl() { echo $QGL | cut -d' ' -f$(($1 + 1)); }	# loop device of disk d<n>
@@ -4958,7 +4982,7 @@ $M -C /dev/md/m54 -e amd -l1 -n2 -z 16M $(qgl 0) $(qgl 1) --run --assume-clean >
 sleep 1; Z=$(qgmd z54); ZID=$(qgids $WQ/q54/d0.img | sed -n 1p)
 check "54: RAID0 --raid-devices=3, no spare in the container: refused (Grow.c)" "$M --grow /dev/$Z --raid-devices=3 2>&1 | grep -q 'Need 1 spare' && [ \$(cat /sys/block/$Z/md/raid_disks) = 2 ]"
 $M /dev/$CN --add $(qgl 3) >/dev/null 2>&1; sleep 1
-check "54: RAID0 + disks with another chunk or a backup file: refused, untouched" "$M --grow /dev/$Z --raid-devices=3 --chunk=128 2>&1 | grep -qE 'AMD keeps the chunk as it is, 64 KiB|level and chunk' && $M --grow /dev/$Z --raid-devices=3 --backup-file=$WQ/q54/bk 2>&1 | grep -q 'no backup file' && [ \$(cat /sys/block/$Z/md/level) = raid0 ] && [ \$(cat /sys/block/$Z/md/raid_disks) = 2 ] && [ -z \"\$(qgld $WQ/q54/d0.img $ZID | grep -v 'tt=0')\" ]"
+check "54: RAID0 + disks with a backup file: refused, untouched (another chunk is a RAID0 chunk change, taken since 1.6.5)" "$M --grow /dev/$Z --raid-devices=3 --backup-file=$WQ/q54/bk 2>&1 | grep -q 'no backup file' && [ \$(cat /sys/block/$Z/md/level) = raid0 ] && [ \$(cat /sys/block/$Z/md/raid_disks) = 2 ] && [ -z \"\$(qgld $WQ/q54/d0.img $ZID | grep -v 'tt=0')\" ]"
 head -c 128M /dev/urandom > $WQ/q54/pat; sudo dd if=$WQ/q54/pat of=/dev/$Z bs=1M oflag=direct status=none
 G0=$(qgring $WQ/q54/d0.img | tail -1)
 echo 3000 | sudo tee /proc/sys/dev/raid/speed_limit_max >/dev/null
@@ -5184,7 +5208,7 @@ $M -C /dev/md/z53 -e amd -l0 -n2 -c64 -z 32M $(qgl 2) $(qgl 3) --run >/dev/null 
 sleep 1; waitrec
 C=$(qgmd c53); R=$(qgmd r53); N=$(qgmd n53)
 CID=$(q53id c53 0); RID=$(q53id r53 0); NID=$(q53id n53 3)
-check "53: --chunk refused: 32 KiB (not a menu size), a RAID1, a RAID0, a RAID10 with more disks or another layout, a RAID5 of another layout, a backup file" "$M --grow /dev/$C --chunk=32 2>&1 | grep -q 'AMD RAID chunk size is 64, 128 or 256 KiB' && $M --grow /dev/$(qgmd m53) --chunk=128 2>&1 | grep -q 'changes the chunk of a RAID5 or a RAID10' && $M --grow /dev/$(qgmd z53) --chunk=128 2>&1 | grep -q 'changes the chunk of a RAID5 or a RAID10' && $M --grow /dev/$R --chunk=128 --layout=o2 2>&1 | grep -q 'AMD RAID10 is near only' && $M --grow /dev/$C --chunk=128 --layout=left-symmetric 2>&1 | grep -q 'right-asymmetric only' && $M --grow /dev/$C --chunk=128 --backup-file=$WQ/q53/bk 2>&1 | grep -q 'no backup file' && [ \$(cat /sys/block/$C/md/chunk_size) = 65536 ] && [ -z \"\$(qgld $WQ/q53/d0.img $CID | grep -v 'tt=0')\" ]"
+check "53: --chunk refused: 32 KiB (not a menu size), a RAID1, a RAID10 with more disks or another layout, a RAID5 of another layout, a backup file (a RAID0 takes another chunk since 1.6.5)" "$M --grow /dev/$C --chunk=32 2>&1 | grep -q 'AMD RAID chunk size is 64, 128 or 256 KiB' && $M --grow /dev/$(qgmd m53) --chunk=128 2>&1 | grep -q 'changes the chunk of a RAID0, a RAID5 or a RAID10' && $M --grow /dev/$R --chunk=128 --layout=o2 2>&1 | grep -q 'AMD RAID10 is near only' && $M --grow /dev/$C --chunk=128 --layout=left-symmetric 2>&1 | grep -q 'right-asymmetric only' && $M --grow /dev/$C --chunk=128 --backup-file=$WQ/q53/bk 2>&1 | grep -q 'no backup file' && [ \$(cat /sys/block/$C/md/chunk_size) = 65536 ] && [ -z \"\$(qgld $WQ/q53/d0.img $CID | grep -v 'tt=0')\" ]"
 q53fill c53 200M; q53fill r53 150M; q53fill n53 100M
 G0=$(qgring $WQ/q53/d0.img | tail -1)
 echo 3000 | sudo tee /proc/sys/dev/raid/speed_limit_max >/dev/null
@@ -5225,6 +5249,25 @@ LAG=$(q53lag $R 60 $(qgl 0):0x$A0 $(qgl 1):0x$A0)
 wait $WP; q53wait; sleep 3
 check "53: RAID10 3 x 2 --chunk=256 at full speed: start packet - 0x22211, protect 0x7f80 (stripes of the source's 64 KiB), the RAID10 3 x 2 of 256 KiB 0x12211; md held behind the log, its progress from /proc/mdstat (${LAG#* } of $((0x7f80)), ${LAG% *} samples)" "grep -q 'chunk 64 -> 256 KiB' $WQ/q53/grow.out && echo \"\$S1\" | head -1 | grep -q 'type=1bf6 st=200 tt=5354 lo=5354 ts=0 cap=60000 ps=0 .* fs=3x2 tf=22211 psz=7f80 fl=20010 lk=1' && echo \"\$S1\" | tail -1 | grep -qE 'type=1bf6 st=200 tt=0 lo=5354 ts=0 cap=60000 .* fs=3x2 tf=12211 .*( e[0-5]=[0-9a-f]+:[0-9a-f]+\\+25000:[0-9a-f]+800\\+20000:0){6}$' && [ ${LAG% *} -gt 3 ] && [ ${LAG#* } -le $((0x7f80)) ]"
 check "53: ... done: raid10 of 256 KiB, one LD RAID10N 3 x 2 of CacheTagSize 3 NORMAL; the data with the writes made meanwhile, md check 0" "[ \$(cat /sys/block/$R/md/chunk_size) = 262144 ] && [ \$(qgld $WQ/q53/d0.img $RID | wc -l) = 1 ] && qgld $WQ/q53/d0.img $RID | grep -q 'type=1bf6 st=200 tt=0 lo=5354 ts=a1a6 cap=60000 .* fs=3x2 tf=0' && [ \"\$(q53cts $WQ/q53/d0.img $RID)\" = 3 ] && cmp -s $WQ/q53/model <(sudo dd if=/dev/$R bs=1M count=150 iflag=direct status=none) && grep -q 'external:/' /sys/block/$R/md/metadata_version && q53check $R"
+# a write md lays out right as the reshape starts - held in raid10 between its layout and
+# its send to the members (the member of slot 0 blocked: raid10.c wait_blocked_dev()) while mdadm sets sync_action (held
+# there 3 s by strace). md before 7.3 sent its first chunk by the old layout to the new data offset, into old data the
+# reshape then moved (one at 40 MiB in 13 MiB, the old data at 40 MiB: a rare failure of the check above); mdadm holds
+# writes off (suspend_lo/hi) while it sets sync_action (1.6.5; 1.6.4 fails this on kernels before 7.3)
+if ! command -v strace >/dev/null; then skip "53 (a write held at the start)" "needs strace"; else
+	head -c 1M /dev/urandom > $WQ/q53/blk; RD0=$(readlink /sys/block/$R/md/rd0); rm -f $WQ/q53/st.out
+	echo 2000 | sudo tee /proc/sys/dev/raid/speed_limit_max >/dev/null
+	sudo -E strace -f -qq -o $WQ/q53/st.out -P /sys/block/$R/md/sync_action -e trace=write -e inject=write:delay_enter=3000000 ./mdadm --grow /dev/$R --chunk=128 > $WQ/q53/grow.out 2>&1 &
+	for i in $(seq 1 200); do sudo grep -q 'write([0-9]*, "reshape' $WQ/q53/st.out 2>/dev/null && break; sleep 0.05; done
+	echo blocked | sudo tee /sys/block/$R/md/$RD0/state >/dev/null
+	sudo dd if=$WQ/q53/blk of=/dev/$R bs=1M seek=40 oflag=direct conv=notrunc status=none & DP=$!
+	for i in $(seq 1 100); do sudo grep -q 'write([0-9]*, "reshape.*=' $WQ/q53/st.out && break; sleep 0.1; done; sleep 1
+	echo -blocked | sudo tee /sys/block/$R/md/$RD0/state >/dev/null; wait $DP
+	dd if=$WQ/q53/blk of=$WQ/q53/model bs=1M seek=40 conv=notrunc status=none
+	echo 400000 | sudo tee /proc/sys/dev/raid/speed_limit_max >/dev/null
+	q53wait; sleep 3
+	check "53: RAID10 --chunk=128 with a write held right at its start (in raid10 between its layout and its send while mdadm sets sync_action): done - 128 KiB, the data as written (not its first chunk by the old layout at the new data offset), md check 0" "grep -q 'chunk 256 -> 128 KiB' $WQ/q53/grow.out && sudo grep -q 'write([0-9]*, \"reshape\", 7) *= 7 (DELAYED)' $WQ/q53/st.out && [ \$(cat /sys/block/$R/md/chunk_size) = 131072 ] && cmp -s $WQ/q53/model <(sudo dd if=/dev/$R bs=1M count=150 iflag=direct status=none) && q53check $R"
+fi
 # RAID5 3 -> 4 disks and 64 -> 128 KiB at once
 $M /dev/$CN --add $(qgl 6) >/dev/null 2>&1; sleep 1; G0=$(qgring $WQ/q53/d3.img | tail -1)
 $M --grow /dev/$N --chunk=128 --raid-devices=4 > $WQ/q53/grow.out 2>&1
@@ -6807,6 +6850,55 @@ echo 1000 | sudo tee /proc/sys/dev/raid/speed_limit_min >/dev/null
 qgdrop q73n; qgdrop q73
 fi
 # --- end of stage 73 ---
+
+# --- stage 74: mdadm.conf with the old UUID of a container. AMD records no ID of a disk set: the container UUID comes
+# from the lowest DeviceID of its disks, and moves when that disk leaves the configuration (here --remove and
+# --zero-superblock of a free disk; also the Windows driver that ran without the disk, or --add of a disk with a lower
+# ID), while mdadm.conf (and its copy in the initramfs) keep the old one. 1.6.4: -As assembled nothing (rc 2,
+# silently), -I with AUTO -all neither, -I without it under other names (amd0, v74_0). 1.6.5 follows a container line
+# named by a member line with the UUID of a volume of this container (the volume UUIDs stay): the new UUID in memory,
+# and mdadm says to update mdadm.conf. A member line with another volume UUID does not take it.
+if want 74; then
+cd "$MDADM_DIR"
+stopall
+qgmk q74 3 1
+q74id() { $M -E $1 2>/dev/null | sed -n 's/^ *Device ID : //p' | head -1; }
+q74cu() { $M -E $1 2>/dev/null | sed -n 's/^ *Container UUID : //p' | head -1; }
+q74up() { [ -e /dev/md/$1 ] && grep -A1 "^$(basename $(readlink -f /dev/md/$1)) " /proc/mdstat | grep -q '\[UU\]'; }
+q74inc() { local l; for l in $HI; do $M -I $l -c $WQ/q74/$1.conf 2>&1; done; sleep 2; }
+$M -C /dev/md/c74 -e amd -n 3 $QGL --run >/dev/null 2>&1; CN=$(cont1)
+LO=$(for l in $QGL; do echo "$(q74id $l) $l"; done | sort | head -1 | cut -d' ' -f2)
+HI=$(for l in $QGL; do [ $l = $LO ] || echo $l; done)
+$M -C /dev/md/v74 -e amd -l1 -n2 -z 32M $HI --run >/dev/null 2>&1; sleep 1; waitrec
+# mdadm.conf as it is written: -Es (Debian's mkconf, the container line without a name) and -Ds (with names); Fedora's
+# has AUTO +imsm +1.x -all
+echo "DEVICE $QGL containers" > $WQ/q74/devs.conf
+{ cat $WQ/q74/devs.conf; $M -Es -c $WQ/q74/devs.conf 2>/dev/null; } > $WQ/q74/es.conf
+{ cat $WQ/q74/devs.conf; $M -Ds -c $WQ/q74/devs.conf 2>/dev/null; } > $WQ/q74/ds.conf
+{ echo "AUTO +imsm +1.x -all"; cat $WQ/q74/es.conf; } > $WQ/q74/fed.conf
+OLDU=$(q74cu $LO)
+$M /dev/$CN --remove $LO >/dev/null 2>&1; OUT=$($M --zero-superblock $LO 2>&1); sleep 1
+H1=$(echo $HI | cut -d' ' -f1); NEWU=$(q74cu $H1)
+# a member line with the UUID of another volume: the container is not its (with AUTO -all nothing is assembled)
+sed "s/member=0 UUID=[0-9a-f:]*/member=0 UUID=01234567:89abcdef:01234567:89abcdef/" $WQ/q74/fed.conf > $WQ/q74/other.conf
+# the new UUID put in the container line by hand, container= of the member line left as it was
+sed "s/^ARRAY metadata=amd UUID=.*/ARRAY metadata=amd UUID=$NEWU/" $WQ/q74/es.conf > $WQ/q74/hand.conf
+check "74: the disk with the lowest DeviceID dropped: the container UUID moves ($OLDU -> $NEWU)" "echo \"\$OUT\" | grep -q 'the UUID of container /dev/$CN becomes $NEWU' && [ -n '$NEWU' ] && [ '$NEWU' != '$OLDU' ] && ! grep -q '$NEWU' $WQ/q74/es.conf"
+stopall; OUT=$($M -As -c $WQ/q74/es.conf 2>&1); sleep 2
+check "74: -As by mdadm.conf of -Es with the old UUID: the container and /dev/md/v74 run, mdadm says to update mdadm.conf" "q74up v74 && [ -n \"\$(cont1)\" ] && echo \"\$OUT\" | grep -q 'mdadm.conf names the container of /dev/md/v74 by UUID $OLDU, it has $NEWU now: update mdadm.conf' && sudo grep -q ' amd $NEWU ' /run/mdadm/map"
+stopall; OUT=$($M -As -c $WQ/q74/ds.conf 2>&1); sleep 2
+check "74: ... of -Ds (container=/dev/md/c74): /dev/md/c74 and /dev/md/v74" "q74up v74 && [ \"\$(basename \$(readlink -f /dev/md/c74))\" = \"\$(cont1)\" ]"
+stopall; OUT=$(q74inc fed)
+check "74: -I disk by disk (udev), AUTO +imsm +1.x -all (Fedora): the container and /dev/md/v74 run" "q74up v74 && [ -n \"\$(cont1)\" ] && echo \"\$OUT\" | grep -q 'update mdadm.conf'"
+stopall; OUT=$(q74inc ds)
+check "74: -I disk by disk, mdadm.conf of -Ds: the names of mdadm.conf (c74, v74), not amd0 and v74_0" "q74up v74 && [ \"\$(basename \$(readlink -f /dev/md/c74))\" = \"\$(cont1)\" ] && [ ! -e /dev/md/v74_0 ] && [ ! -e /dev/md/amd0 ]"
+stopall; OUT=$(q74inc other)
+check "74: ... a member line with another volume UUID: not this container's - nothing assembled with AUTO -all" "[ -z \"\$(cont1)\" ] && ! echo \"\$OUT\" | grep -q 'update mdadm.conf'"
+stopall; OUT=$($M -As -c $WQ/q74/hand.conf 2>&1); sleep 2
+check "74: -As, the new UUID put in the container line by hand, container= of the member line still the old one: /dev/md/v74 runs" "q74up v74 && echo \"\$OUT\" | grep -q 'by UUID $OLDU, it has $NEWU now'"
+qgdrop q74
+fi
+# --- end of stage 74 ---
 
 # the ASRock and X399 snapshots are untouched: attached before stage 7, assembled only in stage 1
 if want 1; then

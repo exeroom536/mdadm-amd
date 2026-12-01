@@ -1,0 +1,78 @@
+From 06197be6d6b79fc9a4d1729806eca8db1cc01427 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 00:03:20 +0500
+Subject: [PATCH 085/145] Assemble, Create: have mdmon's manager look at the
+ new array before the ping
+
+mdmon_take_array() and Create() hold O_EXCL on the container over the
+ping of a running mdmon, so that this mdmon cannot leave before it has
+picked the new member array up.  The answer to a ping does not mean
+that, though.  The manager reads /proc/mdstat, looks at the arrays, and
+then serves the control socket on the same pass (do_manager()); a ping
+that comes in while it is on that pass is answered once the monitor has
+gone round twice (handle_message()), with a view of /proc/mdstat that
+may have been read before the array was started.  An mdmon with no
+member arrays - it was about to leave, the container was busy - then
+still has none when mdadm drops O_EXCL, and its monitor, polling every
+20 ms to get O_EXCL, leaves before the manager's next pass: the array
+stays readonly with no mdmon.
+
+Ping the manager first, as flush_mdmon() does: the manager then reads
+/proc/mdstat again and picks the array up before the monitor is pinged.
+
+IMSM and AMD containers on loop devices, a RAID1 in each; the window is
+made wide from outside: another process holds the container O_EXCL while
+the member is stopped (mdmon outlives the stop), strace delays the old
+mdmon's monitor on its way out and its manager before accept() and each
+openat(); then mdadm -I of the container starts the member again.
+Without the change the member is left readonly with no mdmon 20 times in
+20 (IMSM) and 20 in 20 (AMD); with it 0 in 600 (IMSM) and 0 in 400 (AMD).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Assemble.c | 7 ++++++-
+ Create.c   | 3 ++-
+ 2 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/Assemble.c b/Assemble.c
+index d70727a2..0e5968a8 100644
+--- a/Assemble.c
++++ b/Assemble.c
+@@ -2011,6 +2011,11 @@ free_st:
+  * started, on its first pass.  Drop O_EXCL before start_mdmon(): should
+  * "systemctl restart" stop an mdmon that was coming up without its pid
+  * file yet, that one leaves on SIGTERM only with O_EXCL on the container.
++ * The answer to a ping alone does not mean the manager has picked the
++ * array up: it may have read /proc/mdstat before the array started and
++ * then answer the ping on the same pass (managemon.c: do_manager()).  The
++ * monitor, with no arrays still, then leaves as soon as O_EXCL is
++ * dropped.  So ping the manager first: it reads /proc/mdstat again.
+  */
+ static void mdmon_take_array(char *container_devnm)
+ {
+@@ -2022,7 +2027,7 @@ static void mdmon_take_array(char *container_devnm)
+ 		    !check_env("MDADM_NO_MDMON"))
+ 			wait_for_mdmon_control_socket(container_devnm);
+ 	}
+-	ping_monitor(container_devnm);
++	flush_mdmon(container_devnm);
+ 	close_fd(&fd);
+ }
+ 
+diff --git a/Create.c b/Create.c
+index 20f6f703..6056c875 100644
+--- a/Create.c
++++ b/Create.c
+@@ -1368,7 +1368,8 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
+ 				if (wait_for_mdmon_control_socket(st->container_devnm) != MDADM_STATUS_SUCCESS)
+ 					goto abort;
+ 			}
+-			ping_monitor(st->container_devnm);
++			/* the manager must see the array before O_EXCL is dropped */
++			flush_mdmon(st->container_devnm);
+ 			close(container_fd);
+ 		}
+ 		array_ready = true;
+-- 
+2.47.3
+

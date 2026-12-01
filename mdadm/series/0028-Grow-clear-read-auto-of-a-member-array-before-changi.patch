@@ -1,8 +1,8 @@
-From 3984afd8f74cc378cab0af57f95313359de2c7b1 Mon Sep 17 00:00:00 2001
+From 63e7c47b16a53ee4b6173f9c95ac7b4d4dfaaaf2 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:04 +0500
-Subject: [PATCH 28/62] Grow: clear read-auto of a member array before changing
- its size
+Subject: [PATCH 028/145] Grow: clear read-auto of a member array before
+ changing its size
 
 md changes the component size of a writable array only (update_size()
 returns -EROFS otherwise).  As with raid_disks, freeze() leaves read-auto

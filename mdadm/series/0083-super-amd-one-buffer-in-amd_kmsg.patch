@@ -1,0 +1,63 @@
+From de15a9066341a8f1cccecc1cc15f8d9224c00428 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 05:52:20 +0500
+Subject: [PATCH 083/145] super-amd: one buffer in amd_kmsg
+
+The monitor tells failures through amd_kmsg(), on its thread's stack:
+clone_monitor() asks for 4 KiB - glibc refuses that and gives its
+default, musl gives it rounded up to a page with the thread's TLS (about
+7 KiB).  The message went into one buffer and then, with the prefix,
+into a second for the kernel log: 556 bytes, a frame of 832 on the
+deepest AMD path of the monitor thread, 3.6 KiB (sync_metadata ->
+amd_repair_mbr -> amd_kmsg -> vsnprintf; gcc -fcallgraph-info, Alpine
+3.22, musl 1.2.5).  Format the message straight after the prefix of the
+kernel log line and print it to stderr from there: the frame is 576,
+that path 3.1 KiB.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 18 +++++++++++++-----
+ 1 file changed, 13 insertions(+), 5 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 8c55b9d0..d6b5f9ee 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -10122,21 +10122,29 @@ static struct amd_vol *amd_active_vol(struct active_array *a)
+  * A message that must not get lost: once mdmon runs, its stderr is
+  * /dev/null (manage_fork_fds), so the message goes to the kernel log too.
+  * The "amd: " prefix tells it from the messages of other metadata there.
++ * One buffer, the kernel log line, holds the message for stderr too: the
++ * monitor says things here, and its thread may have a small stack
++ * (clone_monitor asks for 4 KiB: musl gives about 7, glibc its default).
+  */
+ static void amd_kmsg(const char *fmt, ...)
+ {
+-	char msg[256], line[300];
++	char line[300];
+ 	va_list ap;
+-	int fd, n;
++	int fd, head, n;
+ 
++	head = snprintf(line, sizeof(line), "<5>%s: amd: ", Name);
+ 	va_start(ap, fmt);
+-	vsnprintf(msg, sizeof(msg), fmt, ap);
++	n = vsnprintf(line + head, sizeof(line) - head - 1, fmt, ap);
+ 	va_end(ap);
+-	pr_err("amd: %s\n", msg);
++	if (n < 0)
++		return;
++	/* cut to what fits, with room left for the newline */
++	n = head + min(n, (int)sizeof(line) - head - 2);
++	pr_err("amd: %s\n", line + head);
++	line[n++] = '\n';
+ 	fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
+ 	if (fd < 0)
+ 		return;
+-	n = snprintf(line, sizeof(line), "<5>%s: amd: %s\n", Name, msg);
+ 	if (write(fd, line, n) != n)
+ 		dprintf("/dev/kmsg: %s\n", strerror(errno));
+ 	close(fd);
+-- 
+2.47.3
+

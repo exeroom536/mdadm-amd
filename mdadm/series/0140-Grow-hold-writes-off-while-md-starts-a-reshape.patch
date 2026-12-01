@@ -1,0 +1,115 @@
+From 3fc52fd8c02acf94d6899597220f5035274447e4 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 16:20:45 +0500
+Subject: [PATCH 140/145] Grow: hold writes off while md starts a reshape
+
+md before kernel 7.3 starts a reshape under the writes it is handling
+(md.c action_store(); 798d79a7 "md: suspend array when
+sync_action=reshape" suspends the array there now, for the r10bio pool).
+RAID10 lays a write out by the old geometry while the reshape is not on
+(raid10.c raid10_find_phys(), reshape_progress MaxSector), and sends it
+to a member at the new data offset once MD_RECOVERY_RESHAPE is set
+(choose_data_offset()).  A write between the two when sync_action is
+set to "reshape" goes to the place of its old address in the new data
+area: there old data still to be moved lie, the reshape moves the write
+on as theirs, and where it was written the data stay old.  Its first
+chunk only - md splits a write at the chunk (raid10_make_request()) and
+lays out the rest after the reshape is on.
+
+A test in a VM (AMD RAID10 3 x 2, chunk 64 -> 256 KiB, written to
+meanwhile) found it once in about 12 runs: a 1 MiB write at 40 MiB right
+at the start, its first 64 KiB at 13 MiB after the reshape, the old data
+at 40 MiB.  The same with native 1.2 metadata and any RAID10 reshape
+that moves data_offset - the chunk, the number of disks - on 6.12, 6.18
+and 7.2, not on 7.3 (there sync_action waits for the write); RAID5
+quiesces the array to start a reshape (raid5_start_reshape()).
+
+Before sync_action is set, set a suspended range over the whole array:
+writing suspend_hi waits for the writes md is handling
+(suspend_hi_store(): mddev_suspend()), the range holds new ones off
+(md_handle_request()) until it is put back as it was, right after.  All
+three places that start a reshape go through it: start_reshape() (with
+a backup file, external metadata), raid10_reshape() and the native one
+that moves data_offset.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Grow.c | 41 +++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 37 insertions(+), 4 deletions(-)
+
+diff --git a/Grow.c b/Grow.c
+index 2993cdb8..3c2618a1 100644
+--- a/Grow.c
++++ b/Grow.c
+@@ -1120,6 +1120,40 @@ unsigned long long reshape_held_sync_max(struct mdinfo *sra,
+ 	return done;
+ }
+ 
++/*
++ * Set sync_action to "reshape" with writes to @sra held off.  md before
++ * kernel 7.3 (798d79a7 "md: suspend array when sync_action=reshape")
++ * starts the reshape under writes it is handling, and RAID10 lays such a
++ * write out by the old geometry, the reshape not on yet (raid10.c
++ * raid10_find_phys()), but sends it to the new data offset, the reshape on
++ * by then (choose_data_offset()): its first chunk lands in another place -
++ * among old data still to be moved, moved on as theirs - and where it goes
++ * the data stay old.  Setting suspend_hi waits for the writes md is handling
++ * (md.c suspend_hi_store(): mddev_suspend()), and a suspended range over
++ * the whole array holds new ones until it is put back as it was.
++ * errno is that of the sync_action write.
++ */
++static int set_reshape_action(struct mdinfo *sra)
++{
++	unsigned long long lo, hi;
++	int err, err_no;
++
++	if (sysfs_get_ll(sra, NULL, "suspend_lo", &lo) ||
++	    sysfs_get_ll(sra, NULL, "suspend_hi", &hi))
++		return sysfs_set_str(sra, NULL, "sync_action", "reshape");
++
++	sysfs_set_num(sra, NULL, "suspend_hi", 0x7FFFFFFFFFFFFFFFULL);
++	sysfs_set_num(sra, NULL, "suspend_lo", 0);
++	err = sysfs_set_str(sra, NULL, "sync_action", "reshape");
++	err_no = errno;
++	/* back the way abort_reshape() goes, for kernels before 23ddff3792f6 */
++	sysfs_set_num(sra, NULL, "suspend_lo", 0x7FFFFFFFFFFFFFFFULL);
++	sysfs_set_num(sra, NULL, "suspend_hi", hi);
++	sysfs_set_num(sra, NULL, "suspend_lo", lo);
++	errno = err_no;
++	return err;
++}
++
+ int start_reshape(struct mdinfo *sra, int already_running,
+ 		  int before_data_disks, int data_disks, struct supertype *st)
+ {
+@@ -1155,8 +1189,7 @@ int start_reshape(struct mdinfo *sra, int already_running,
+ 	if (!already_running && err == 0) {
+ 		int cnt = 5;
+ 		do {
+-			err = sysfs_set_str(sra, NULL, "sync_action",
+-					    "reshape");
++			err = set_reshape_action(sra);
+ 			if (err)
+ 				sleep_for(1, 0, true);
+ 		} while (err && errno == EBUSY && cnt-- > 0);
+@@ -3143,7 +3176,7 @@ static int raid10_reshape(char *container, int fd, char *devname,
+ 	    sysfs_set_num(sra, NULL, "raid_disks",
+ 			  info->array.raid_disks + info->delta_disks) < 0)
+ 		err = errno;
+-	if (!err && sysfs_set_str(sra, NULL, "sync_action", "reshape") < 0)
++	if (!err && set_reshape_action(sra) < 0)
+ 		err = errno;
+ 	if (err) {
+ 		pr_err("Cannot set array shape for %s\n",
+@@ -3921,7 +3954,7 @@ static int reshape_array(char *container, int fd, char *devname,
+ 		if (impose_reshape(sra, info, st, fd, restart,
+ 				   devname, container, &reshape) < 0)
+ 			goto release;
+-		if (sysfs_set_str(sra, NULL, "sync_action", "reshape") < 0) {
++		if (set_reshape_action(sra) < 0) {
+ 			struct mdinfo *sd;
+ 			if (errno != EINVAL) {
+ 				pr_err("Failed to initiate reshape!\n");
+-- 
+2.47.3
+

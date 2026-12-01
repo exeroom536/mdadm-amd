@@ -1,8 +1,8 @@
-From 349f17c1a7b9f7476128de33eac652c042d2f14b Mon Sep 17 00:00:00 2001
+From a2660af692abd659f508f760716a419dc22e4b4b Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:54 +0500
-Subject: [PATCH 25/62] managemon: try again soon to remove a faulty device md
- refused
+Subject: [PATCH 025/145] managemon: try again soon to remove a faulty device
+ md refused
 
 A faulty member of an external-metadata array is removed by managemon
 (managemon_disk_remove(), since commit 07ad253044f5 ("mdmon: delegate

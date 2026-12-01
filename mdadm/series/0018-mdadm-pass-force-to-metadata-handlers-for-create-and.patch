@@ -1,7 +1,7 @@
-From fa3dea585cb2264f6542c0e49a848da10583ea6c Mon Sep 17 00:00:00 2001
+From 9bf319e21131d9add8dd192eebe5af9badf55775 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:18 +0500
-Subject: [PATCH 18/62] mdadm: pass --force to metadata handlers for --create
+Subject: [PATCH 018/145] mdadm: pass --force to metadata handlers for --create
  and --add
 
 A metadata handler may refuse a disk it could use, e.g. one behind a
@@ -58,10 +58,10 @@ index 55a1ecc2..f5df90b1 100644
  			goto unlock;
  	} else {
 diff --git a/mdadm.h b/mdadm.h
-index e3fb4e5f..4c2b20eb 100644
+index 50d32fb5..0ed3dbb5 100644
 --- a/mdadm.h
 +++ b/mdadm.h
-@@ -1304,6 +1304,10 @@ struct supertype {
+@@ -1307,6 +1307,10 @@ struct supertype {
  				 Used when examining metadata to display content of disk
  				 when user has no hw/firmare compatible system.
  			      */

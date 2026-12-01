@@ -1,0 +1,93 @@
+From e9701c0e0d9c6015742bf0a6138fac348b7d5845 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 01:44:03 +0500
+Subject: [PATCH 070/145] Create: give spares at create time to a member array
+ of external metadata
+
+-x was refused for any external metadata: md does not keep the spares of
+a member array, the container does.  Metadata that keeps spares for one
+member array (subarray_spare: AMD dedicated hot spares, which rcadm -C
+-sp assigns at create time) takes them now: they are left out of the
+array md is given and handed to subarray_spare once it runs, as
+<array> --add-spare would.  A container, or a member array created from
+a container named instead of its disks, still takes no spares.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Create.c | 31 +++++++++++++++++++++++++++----
+ 1 file changed, 27 insertions(+), 4 deletions(-)
+
+diff --git a/Create.c b/Create.c
+index ab1ba6e0..20f6f703 100644
+--- a/Create.c
++++ b/Create.c
+@@ -529,9 +529,9 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
+ 	char *name = ident->name;
+ 	int *uuid = ident->uuid_set == 1 ? ident->uuid : NULL;
+ 	int dnum;
+-	struct mddev_dev *dv;
++	struct mddev_dev *dv, *spares = NULL;
+ 	dev_t rdev;
+-	int fail = 0, warn = 0;
++	int fail = 0, warn = 0, spare_failed = 0;
+ 	int first_missing = subdevs * 2;
+ 	int second_missing = subdevs * 2;
+ 	int missing_disks = 0;
+@@ -625,7 +625,8 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
+ 		if (fd >= 0)
+ 			close(fd);
+ 	}
+-	if (st && st->ss->external && s->sparedisks) {
++	if (st && st->ss->external && s->sparedisks &&
++	    (!st->ss->subarray_spare || is_container(s->level) || have_container)) {
+ 		pr_err("This metadata type does not support spare disks at create time\n");
+ 		return 1;
+ 	}
+@@ -637,6 +638,20 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
+ 		pr_err("You haven't given enough devices (real or missing) to create this array\n");
+ 		return 1;
+ 	}
++	if (st && st->ss->external && s->sparedisks) {
++		/*
++		 * Spares the metadata keeps for one member array: given to it
++		 * as with --add-spare once it is created, not to md.  Their
++		 * number stays for init_super to check (spare_disks).
++		 */
++		struct mddev_dev **dvp = &devlist;
++
++		for (dnum = 0; dnum < s->raiddisks; dnum++)
++			dvp = &(*dvp)->next;
++		spares = *dvp;
++		*dvp = NULL;
++		subdevs -= s->sparedisks;
++	}
+ 	if (s->btype != BitmapNone && s->level <= 0) {
+ 		pr_err("bitmaps not meaningful with level %s\n",
+ 			map_num(pers, s->level)?:"given");
+@@ -1357,6 +1372,14 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
+ 			close(container_fd);
+ 		}
+ 		array_ready = true;
++		/* a member array is "/<container>/<subarray>" */
++		for (dv = spares; dv; dv = dv->next)
++			if (st->ss->subarray_spare(st, strrchr(info.text_version, '/') + 1,
++						   dv->devname, 1)) {
++				pr_err("%s started without the spare %s\n",
++				       chosen_name, dv->devname);
++				spare_failed = 1;
++			}
+ 	} else {
+ 		pr_err("not starting array - not enough devices.\n");
+ 	}
+@@ -1366,7 +1389,7 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
+ 	close(mdfd);
+ 	dev_policy_free(custom_pols);
+ 
+-	return 0;
++	return spare_failed;
+ 
+  abort:
+ 	map_lock(&map);
+-- 
+2.47.3
+

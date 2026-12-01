@@ -1,0 +1,100 @@
+From 4890399d3e88357c104720505f67846b5d96ec69 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 01:00:17 +0500
+Subject: [PATCH 086/145] super-amd: start an uninitialized RAID5 without a
+ member as AMD does
+
+A RAID5 whose initialization (CREATE_REDUNDANCY) has not finished and
+that lacks a member was not started without --force: dirty and
+degraded for md.  The AMD drivers run such a volume CRITICAL, readable
+and writable (rcraid.sys 9.3.3.218, rcraid 9.3.3-00302; their
+initialization fails at once and is retried), so a root file system on
+it came up in Windows but not here.
+
+Its parity is whole wherever data were written: md writes a stripe
+past its resync point whole, and so does the AMD driver past its log
+(data written there under Windows read back right degraded).  Start it
+in sync, as --force does, when the bitmap shows no crash; mdmon then
+records the initialization done and the recovery of the missing member
+makes the stripes nothing wrote whole.  After a crash md's rule for a
+dirty degraded RAID5 stands.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 46 ++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 44 insertions(+), 2 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index d6b5f9ee..7d41159c 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -5495,13 +5495,33 @@ static struct mdinfo *amd_member_info(struct amd_super *super,
+ 	return dev;
+ }
+ 
++/*
++ * A member of @v is out of service, or its disk is not here: md would run
++ * @v degraded (amd_volume_devs counts its members the same way).
++ */
++static int amd_member_missing(struct amd_super *super, const struct amd_vol *v)
++{
++	int i;
++
++	for (i = 0; i < v->nel; i++) {
++		struct amd_disk *d;
++
++		if (!amd_slot_usable(v, i))
++			return 1;
++		d = amd_volume_disk(super, v, &v->el[i]);
++		if (!d || (d->major == 0 && d->minor == 0))
++			return 1;
++	}
++	return 0;
++}
++
+ /* Where md starts the resync of @v (array @this), if it needs one. */
+ static void amd_resync_start(struct amd_super *super, struct amd_vol *v,
+ 			     struct mdinfo *this)
+ {
+ 	unsigned long long done = MaxSector;
+ 	unsigned int first = 0;
+-	int bm;
++	int bm, crash;
+ 
+ 	if (!v->managed)
+ 		return;
+@@ -5522,8 +5542,30 @@ static void amd_resync_start(struct amd_super *super, struct amd_vol *v,
+ 	 * mdmon's shadow of it is dirty.
+ 	 */
+ 	bm = amd_bitmap_read(super, v, &first);
+-	if (bm == 1 || (bm == 0 && amd_shadow_dirty(super, v, &first)))
++	crash = bm == 1 || (bm == 0 && amd_shadow_dirty(super, v, &first));
++	if (crash)
+ 		done = (unsigned long long)first * amd_bitmap_cover(v);
++	/*
++	 * A RAID5 not initialized yet (or with a check of it left
++	 * unfinished) and without a member: the AMD drivers run it
++	 * CRITICAL, readable and writable - their initialization fails
++	 * at once and is retried, the volume stays so (rcraid.sys
++	 * 9.3.3.218, rcraid 9.3.3-00302: notes/agent-q26uninit.md).  md
++	 * would not start it dirty and degraded without --force, a root
++	 * file system on it would not come up.  Its parity is whole
++	 * wherever data were written: md writes a stripe past its resync
++	 * point whole (raid5 reconstruct-write), and so does the AMD
++	 * driver past its log (what it wrote there reads back right
++	 * degraded) - only stripes nothing has written are not, and they
++	 * hold nothing.  So md starts it in sync, as after --force: the
++	 * recovery of the missing member makes those stripes whole, and
++	 * mdmon records the initialization done.  Not after a crash
++	 * (bits in the bitmap): a stripe being written then may be torn,
++	 * and md's rule for a dirty degraded RAID5 stands.
++	 */
++	if (v->init_pending && !v->grow && v->level == 5 && !crash &&
++	    amd_member_missing(super, v))
++		return;
+ 	if (v->init_pending) {
+ 		unsigned long long logged = amd_init_resume_point(super, v);
+ 
+-- 
+2.47.3
+

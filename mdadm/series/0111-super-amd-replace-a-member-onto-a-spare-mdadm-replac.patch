@@ -1,0 +1,528 @@
+From 4826242b6cb85d7bb89ec923607346db3f931bf6 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 08:00:27 +0500
+Subject: [PATCH 111/145] super-amd: replace a member onto a spare (mdadm
+ --replace), as a rebuild
+
+mdadm <volume> --replace <member> for a RAID1, RAID10 or RAID5 volume:
+mdmon gives md the spare a rebuild would take (a dedicated hot spare of
+the volume, else a global one), md recovers it as the replacement of the
+member, which stays in service in md until the spare is in sync; then
+the disk replaced is a free, initialized AMD RAID disk (PD ONLINE), as
+the AMD driver leaves a disk its Transform no longer has.
+
+AMD has no replacement in place.  Its Transform onto another set of
+disks (rcadm -T -r1 under rcraid 9.3.3-00302: RAID1 of SATA0 and SATA1
+onto SATA0 and SATA2) moves the data of every element down to
+AllocatedSpace + 0x800 and writes the LD it starts from only past the
+log - md cannot run that.  A migration that keeps the elements in place
+(TransformFlags 0x2000000, as mdmon records RAIDABLE -> RAID1) of an LD
+of the same type and disks the driver takes as one with nothing to copy:
+"transform task has completed" as it loaded, the spare not copied past
+md's mark - the mirrors differ.  Its rebuild onto a spare it goes on with
+from the log.  So the replacement is recorded as mdmon records a rebuild:
+the member out of service (offline), RESTORE_SEGMENTS, the spare in its
+slot in the second LD, the log of md's progress; the end as a rebuild's.
+
+The monitor tells the two devices of the slot apart by their disks: the
+spare in sync ends it; the spare failed drops it, and the member is in
+service again - md kept it in sync; the member failed is recorded failed,
+md goes on with the spare.  A replacement stopped midway (md -S, a
+crash) goes on from the log at the next assembly, as a rebuild, without
+the member - and so does the AMD driver (rcraid 9.3.3-00302: mdmon's
+record of a replacement at 40 %, crash-stopped, rebuilt to the end, the
+mirrors equal).  Refused: no redundancy (RAID0, Volume, RAIDABLE), a
+transform recorded (migration, rebuild, initialization), degraded, no
+spare with room, mdmon not running.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  |  12 +++
+ super-amd.c | 292 ++++++++++++++++++++++++++++++++++++++++++++++++++--
+ 2 files changed, 297 insertions(+), 7 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index a546169d..d10b7aa5 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -1665,6 +1665,18 @@ This is similar to marking a device as faulty, but the device remains
+ in service during the recovery process to increase resilience against
+ multiple failures.  When the replacement process finishes, the
+ replaced device will be marked as faulty.
++.IP
++For AMD RAID it is given for a member of a RAID1, RAID10 or RAID5 volume
++(the member array), whole and running no other transform.  mdmon takes
++the spare a rebuild would take (a dedicated hot spare of the volume, else
++a global one).  AMD RAID has no replacement in place: the metadata
++records a rebuild onto the spare, which the AMD drivers go on with (the
++firmware shows the volume Critical meanwhile), the member out of service
++there, while md keeps it in sync until the spare is.  Afterwards the disk replaced is an initialized AMD
++RAID disk that is no member.  A replacement stopped midway goes on from
++where it got to as a rebuild, without the disk being replaced.
++.B \-\-with
++is not supported there.
+ 
+ .TP
+ .B \-\-with
+diff --git a/super-amd.c b/super-amd.c
+index 7f817e25..c479bc37 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -612,6 +612,8 @@ struct amd_vol_mon {
+ 	int members_checked;	/* the members md runs without are recorded (amd_mark_missing) */
+ 	int init_done;		/* md finished the init: record that at sync_metadata */
+ 	int rebuilding;		/* md recovers onto a spare, element rebuild_el */
++	/* ... as the replacement of the slot's member, in service until done */
++	int replacing;
+ 	int rebuild_slot;
+ 	int rebuild_done;	/* md finished it: record that at sync_metadata */
+ 	struct amd_element rebuild_el;
+@@ -11125,6 +11127,30 @@ static unsigned int amd_mdbm_running(struct active_array *a,
+ 	return chunk / AMD_SECTOR;
+ }
+ 
++/* how many devices md has in @slot of @a: two while it replaces a member */
++static int amd_slot_devs(const struct active_array *a, int slot)
++{
++	const struct mdinfo *dev;
++	int n = 0;
++
++	for (dev = a->info.devs; dev; dev = dev->next)
++		n += dev->disk.raid_disk == slot;
++	return n;
++}
++
++/* the md device of @a on disk @id, or NULL */
++static struct mdinfo *amd_disk_dev(struct amd_super *super,
++				   const struct active_array *a, __u64 id)
++{
++	struct amd_disk *d = amd_find_disk(super, id);
++	struct mdinfo *dev;
++
++	for (dev = a->info.devs; d && dev; dev = dev->next)
++		if (dev->disk.major == d->major && dev->disk.minor == d->minor)
++			return dev;
++	return NULL;
++}
++
+ /*
+  * The target of the transform recorded for @v (amd_rebuild_slot) is not in
+  * md: the volume was started without its disk (-I waits for it, -R and
+@@ -11223,6 +11249,9 @@ static int amd_open_new(struct supertype *c, struct active_array *a, int inst)
+ 		v->mon.tlog_dirty = 0;
+ 		dprintf("array %d rebuilds member %d\n", inst, slot);
+ 	}
++	/* the member beside the target: a replacement (mdmon --takeover) */
++	v->mon.replacing = v->mon.rebuilding &&
++			   amd_slot_devs(a, v->mon.rebuild_slot) > 1;
+ 	return 0;
+ }
+ 
+@@ -11522,6 +11551,12 @@ static int amd_targets_in_sync(struct active_array *a, struct amd_vol *v)
+ 	struct mdinfo *dev;
+ 	int slot;
+ 
++	/* a replacement: the spare, not the member md has in the slot too */
++	if (v->mon.replacing) {
++		dev = amd_disk_dev(a->container->sb, a,
++				   __le64_to_cpu(v->mon.rebuild_el.id.id));
++		return dev && (dev->curr_state & (DS_INSYNC | DS_FAULTY)) == DS_INSYNC;
++	}
+ 	for (slot = 0; slot < a->info.array.raid_disks; slot++) {
+ 		int target = slot == v->mon.rebuild_slot ||
+ 			     (v->grow == AMD_GROW_MIRRORS && amd_grow_target(v, slot) &&
+@@ -11584,6 +11619,71 @@ static void amd_mirror_failed(struct amd_super *super, struct amd_vol *v,
+ 			}
+ }
+ 
++/*
++ * md's two devices in the slot of @v whose member it replaces (mdadm
++ * --replace, recorded as a rebuild: amd_spare_update): the member, and the
++ * spare md recovers as its replacement - told apart by their own states,
++ * the slot's number is the same.
++ * The spare in sync: md fails the member as it ends a replacement.  The end
++ * is recorded as a rebuild's (amd_finish_rebuild); the member's disk is left
++ * free, as the AMD driver leaves the disk a Transform no longer has (rcraid
++ * 9.3.3-00302, q26repl: PD ONLINE, SpareInfo 0).
++ * The spare failed: the rebuild recorded goes, as with a target md fails,
++ * and the member is in service again - md kept it in sync all along.
++ * The member failed: md goes on with the spare alone, a rebuild; the
++ * member's element is failed on errors, as any member md fails.
++ */
++static void amd_replace_step(struct active_array *a, struct amd_vol *v)
++{
++	struct amd_super *super = a->container->sb;
++	int vol = a->info.container_member, n = v->mon.rebuild_slot;
++	__u64 id = __le64_to_cpu(v->mon.rebuild_el.id.id);
++	__u64 own = __le64_to_cpu(v->el[n].id.id);
++	struct mdinfo *spare = amd_disk_dev(super, a, id);
++	struct mdinfo *member = amd_disk_dev(super, a, own);
++	struct amd_disk *d;
++
++	if (spare && (spare->curr_state & DS_FAULTY)) {
++		d = amd_find_disk(super, id);
++		if (d)
++			amd_md_failed(super, d);
++		v->mon.rebuilding = 0;
++		v->mon.replacing = 0;
++		if (amd_rebuild_slot(v) == n) {
++			v->mon.rebuild_recorded = 0;
++			v->mon.tlog_dirty = 2;
++			amd_ld_clear_transform(v->ld);
++			amd_end_transform(super, vol,
++					  __le32_to_cpu(v->ld->transform_type),
++					  AMD_TRANSFORM_FAILED);
++		}
++		amd_kmsg("subarray-%d: md failed disk %016llx replacing member %d: the replacement dropped",
++			 vol, (unsigned long long)id, n);
++		if (!member || (member->curr_state & DS_FAULTY))
++			return;
++		v->el[n].flags &= ~__cpu_to_le32(AMD_ELEMENT_OFFLINE);
++		v->ld->state = __cpu_to_le32(amd_volume_state(super, v));
++		super->config_dirty = 1;
++		return;
++	}
++	if (spare && (spare->curr_state & DS_INSYNC)) {
++		if (!v->mon.rebuild_done)
++			dprintf("array %d member %d replaced\n", vol, n);
++		v->mon.rebuild_done = 1;	/* recorded by amd_sync_metadata */
++		return;
++	}
++	if (member && (member->curr_state & DS_FAULTY) && !amd_slot_failed(v, n)) {
++		v->el[n].flags = (v->el[n].flags & ~__cpu_to_le32(AMD_ELEMENT_MISSING)) |
++				 __cpu_to_le32(AMD_ELEMENT_FAILED);
++		super->config_dirty = 1;
++		d = amd_find_disk(super, own);
++		if (d)
++			amd_md_failed(super, d);
++		amd_kmsg("subarray-%d: member %d failed while replaced: md goes on with disk %016llx",
++			 vol, n, (unsigned long long)id);
++	}
++}
++
+ static void amd_set_disk(struct active_array *a, int n, int state)
+ {
+ 	struct amd_super *super = a->container->sb;
+@@ -11592,6 +11692,10 @@ static void amd_set_disk(struct active_array *a, int n, int state)
+ 
+ 	if (!v || n < 0)
+ 		return;
++	if (v->mon.rebuilding && v->mon.replacing && n == v->mon.rebuild_slot) {
++		amd_replace_step(a, v);
++		return;
++	}
+ 	if (v->mon.rebuilding && v->grow == AMD_GROW_MIRRORS &&
+ 	    amd_grow_target(v, n)) {
+ 		if (state & DS_FAULTY)
+@@ -11639,6 +11743,18 @@ static void amd_set_disk(struct active_array *a, int n, int state)
+ 	/* past the elements: the mirror a RAIDABLE grows by, not recorded */
+ 	if (n >= v->nel || !(state & DS_FAULTY))
+ 		return;
++	/*
++	 * Two devices in the slot (a replacement): the one md failed may be
++	 * the spare it dropped, or the member it has replaced - the element's
++	 * disk is the one to look at.
++	 */
++	if (amd_slot_devs(a, n) > 1) {
++		struct mdinfo *dev = amd_disk_dev(super, a,
++						  __le64_to_cpu(v->el[n].id.id));
++
++		if (dev && !(dev->curr_state & DS_FAULTY))
++			return;
++	}
+ 	if (amd_fail_element(super, v, n, AMD_ELEMENT_FAILED))
+ 		dprintf("array %d member %d failed\n",
+ 			a->info.container_member, n);
+@@ -14901,6 +15017,7 @@ static void amd_finish_rebuild(struct amd_super *super, int vol)
+ 	if (d)
+ 		d->rejoin = 1;
+ 	v->mon.rebuilding = 0;
++	v->mon.replacing = 0;
+ 	v->mon.rebuild_done = 0;
+ 	if (amd_rebuild_grows(v)) {
+ 		struct amd_element *tel = &amd_link_elements(v)[v->mon.rebuild_slot];
+@@ -15467,6 +15584,7 @@ static int amd_sync_rebuilds(struct amd_super *super)
+ 
+ 	for (vol = 0; vol < super->nvol && !super->config_dirty; vol++) {
+ 		struct amd_vol *v = &super->vol[vol];
++		struct amd_disk *d;
+ 		int rv;
+ 
+ 		if (!v->mon.rebuilding || v->mon.rebuild_recorded ||
+@@ -15480,8 +15598,19 @@ static int amd_sync_rebuilds(struct amd_super *super)
+ 		} else if (rv < 0) {
+ 			v->mon.rebuild_recorded = -1;
+ 			amd_kmsg("subarray-%d: cannot record its %s onto disk %016llx",
+-				 vol, amd_rebuild_grows(v) ? "migration to RAID1" : "rebuild",
++				 vol, v->mon.replacing ? "replacement of a member" :
++				 amd_rebuild_grows(v) ? "migration to RAID1" : "rebuild",
+ 				 (unsigned long long)__le64_to_cpu(v->mon.rebuild_el.id.id));
++			/*
++			 * A replacement md ended unrecorded would leave the
++			 * member it fails in service in the packet: md is
++			 * to drop the spare instead (amd_fail_log_disks).
++			 */
++			d = amd_find_disk(super, __le64_to_cpu(v->mon.rebuild_el.id.id));
++			if (v->mon.replacing && d) {
++				d->log_failed = 1;
++				v->mon.log_failed = 1;
++			}
+ 		}
+ 	}
+ 	return again;
+@@ -15657,6 +15786,7 @@ struct amd_update_spare {
+ 	int vol;
+ 	int slot;
+ 	int recorded;		/* a RESTORE_SEGMENTS in the packet goes on */
++	int replace;		/* md replaces the slot's member (mdadm --replace) */
+ 	__u32 features;		/* PD Features of the disk (amd_rebuild_pd) */
+ 	struct amd_element el;
+ };
+@@ -15836,6 +15966,16 @@ static int amd_md_took(struct active_array *a, int slot)
+ 	return access(path, F_OK) == 0;
+ }
+ 
++/* md runs disk @d in @a: the array is one of the disk's holders */
++static int amd_md_holds_disk(struct active_array *a, const struct amd_disk *d)
++{
++	char path[96];
++
++	snprintf(path, sizeof(path), "/sys/dev/block/%d:%d/holders/%s",
++		 d->major, d->minor, a->info.sys_name);
++	return access(path, F_OK) == 0;
++}
++
+ static void amd_spare_update(struct supertype *st,
+ 			     const struct amd_update_spare *u)
+ {
+@@ -15850,6 +15990,7 @@ static void amd_spare_update(struct supertype *st,
+ 	if (v->mon.rebuilding || u->slot < 0 || !amd_md_slot(v, u->slot))
+ 		return;
+ 	a = amd_vol_array(st, u->vol);
++	d = amd_find_disk(super, __le64_to_cpu(u->el.id.id));
+ 	/*
+ 	 * Recorded without the disk in md, the rebuild would never end
+ 	 * (set_disk comes for md's devices only), and while it runs no other
+@@ -15858,9 +15999,10 @@ static void amd_spare_update(struct supertype *st,
+ 	 * ends the recovery it was told to run (managemon.c), the monitor has
+ 	 * managemon look for a spare again.  No array to ask: open_new's, not
+ 	 * on the list yet, which found the disk in md (amd_unrecorded_rebuild).
++	 * A replacement shares the slot with the member: the disk itself.
+ 	 */
+-	if (a && !amd_md_took(a, u->slot)) {
+-		d = amd_find_disk(super, __le64_to_cpu(u->el.id.id));
++	if (a && !(u->replace ? d && amd_md_holds_disk(a, d) :
++				amd_md_took(a, u->slot))) {
+ 		if (d)
+ 			amd_md_failed(super, d);
+ 		amd_kmsg("subarray-%d: md did not take disk %016llx for member %d: no rebuild onto it",
+@@ -15874,12 +16016,23 @@ static void amd_spare_update(struct supertype *st,
+ 	 * the monitor looked at the volume, amd_mark_missing), it does now.
+ 	 * A rebuild recorded with the member in service in both LD copies is
+ 	 * no rebuild to the next assembly: the target, half copied, in sync.
++	 * So is a replacement: the AMD driver has none in place - its own
++	 * Transform onto another disk moves the data of every member (rcadm
++	 * -T under rcraid 9.3.3-00302, q26repl), and a migration that keeps
++	 * them in place it takes as one with nothing to copy, the LD as large
++	 * and of the same type and disks (q26repl: TransformFlags 0x2000000,
++	 * "transform task has completed" as it loaded, the spare not copied).
++	 * Its rebuild it goes on with.  md keeps the member in sync all the
++	 * same, until the spare is (amd_replace_step).
+ 	 */
+ 	if (u->slot < v->nel && amd_slot_usable(v, u->slot) &&
+ 	    amd_fail_element(super, v, u->slot, AMD_ELEMENT_OFFLINE))
+-		amd_kmsg("subarray-%d: member %d is rebuilt, recorded as offline first",
++		amd_kmsg(u->replace ?
++			 "subarray-%d: member %d is replaced, recorded as a rebuild: offline first" :
++			 "subarray-%d: member %d is rebuilt, recorded as offline first",
+ 			 u->vol, u->slot);
+ 	v->mon.rebuilding = 1;
++	v->mon.replacing = u->replace;
+ 	v->mon.rebuild_slot = u->slot;
+ 	v->mon.rebuild_done = 0;
+ 	v->mon.rebuild_el = u->el;
+@@ -17107,6 +17260,89 @@ out:
+ 	amd_free(set);
+ }
+ 
++/*
++ * mdadm <volume> --replace <member>: may md replace member @devname of
++ * @subarray by a spare now?  mdmon gives md the spare (amd_activate_spare)
++ * and records the replacement as a rebuild onto it (amd_spare_update) -
++ * as the AMD driver takes a Transform onto another set of disks: of a
++ * mirror or a RAID5 whole, running no other transform (rcblob
++ * RC_TransformCheck; AMD RAID User Guide 4.4.3).  The spare is the one a
++ * rebuild would take: the volume's dedicated spare, or a global one with
++ * room (amd_free_spare).
++ */
++static int subarray_replace_amd(struct supertype *st, char *subarray,
++				char *devname)
++{
++	char *container = st->container_devnm[0] ? st->container_devnm : st->devnm;
++	struct amd_super *super;
++	struct amd_element el;
++	struct amd_disk *d;
++	struct amd_vol *v;
++	struct stat stb;
++	unsigned long vol;
++	char *ep, *name = devname;
++	int cfd, rv = 1;
++
++	devname = amd_dev_file(devname);
++	if (!devname || stat(devname, &stb) != 0 || !S_ISBLK(stb.st_mode)) {
++		pr_err("%s is not a block device\n", name);
++		return 1;
++	}
++	cfd = open_dev(container);
++	if (cfd < 0 || st->ss->load_container(st, cfd, NULL) != 0) {
++		if (cfd >= 0)
++			close(cfd);
++		pr_err("cannot load the AMD RAID configuration\n");
++		return 1;
++	}
++	close(cfd);
++	super = st->sb;
++	vol = strtoul(subarray, &ep, 10);
++	if (*ep || ep == subarray || vol >= (unsigned long)super->nvol)
++		goto out;
++	v = &super->vol[vol];
++	for (d = super->disks; d; d = d->next)
++		if (!d->removed && d->major == (int)major(stb.st_rdev) &&
++		    d->minor == (int)minor(stb.st_rdev))
++			break;
++	if (!d || !amd_in_volume(v, d->device_id)) {
++		pr_err("%s is not a member of subarray-%lu\n", name, vol);
++		goto out;
++	}
++	if (!v->managed || v->single ||
++	    (v->level != 1 && v->level != 10 && v->level != 5)) {
++		pr_err("%s: a member of an AMD RAID1, RAID10 or RAID5 only can be replaced: subarray-%lu has no other copy of it\n",
++		       name, vol);
++		goto out;
++	}
++	if (v->blocked || v->link || v->ld->transform_type || v->init_pending) {
++		pr_err("%s: subarray-%lu %s: AMD runs one at a time\n", name, vol,
++		       v->link ? "is being migrated or rebuilt" :
++		       "has a transform pending (an initialization or a check)");
++		goto out;
++	}
++	if (amd_volume_state(super, v) != AMD_LD_STATE_NORMAL ||
++	    amd_volume_enough(super, v) != 1) {
++		pr_err("%s: subarray-%lu is degraded: a member can be replaced once it is rebuilt\n",
++		       name, vol);
++		goto out;
++	}
++	if (!mdmon_running(container)) {
++		pr_err("%s: mdmon records a replacement, and it does not run for /dev/%s\n",
++		       name, container);
++		goto out;
++	}
++	if (!amd_free_spare(super, v, NULL, &el)) {
++		pr_err("%s: no spare with room to replace it: mdadm --add one to the container, or --add-spare one to subarray-%lu\n",
++		       name, vol);
++		goto out;
++	}
++	rv = 0;
++out:
++	st->ss->free_super(st);
++	return rv;
++}
++
+ /*
+  * The element of spare @d for @v at the LBA of the others: md writes the
+  * bits of an md bitmap there on every member (amd_mdbm_lba).  The AMD
+@@ -17187,6 +17423,38 @@ static int amd_activate_mirrors(struct amd_super *super,
+ 	return n;
+ }
+ 
++/*
++ * The member of @v that md is to replace (mdadm --replace: the device wants
++ * replacement) and has no spare for yet: its slot into *@slot.  As the AMD
++ * driver takes a Transform onto another disk (rcblob RC_TransformCheck): of
++ * a volume whole - every member in service and in sync in md - and running
++ * no other transform.
++ */
++static int amd_replace_wanted(struct active_array *a, struct amd_vol *v,
++			      int *slot)
++{
++	struct mdinfo *dev;
++	int i;
++
++	if (v->single || v->grow || v->link || v->ld->transform_type ||
++	    v->init_pending ||
++	    amd_volume_state(a->container->sb, v) != AMD_LD_STATE_NORMAL)
++		return 0;
++	for (i = 0; i < a->info.array.raid_disks; i++)
++		if (!amd_md_in_sync(a, i))
++			return 0;
++	for (dev = a->info.devs; dev; dev = dev->next) {
++		i = dev->disk.raid_disk;
++		if ((dev->curr_state & (DS_WANT_REPLACEMENT | DS_FAULTY)) !=
++		    DS_WANT_REPLACEMENT || i < 0 || i >= v->nel ||
++		    amd_slot_devs(a, i) > 1)
++			continue;
++		*slot = i;
++		return 1;
++	}
++	return 0;
++}
++
+ /*
+  * A managed volume with a member out of service (recorded so in the
+  * config: flags 0x4030, or no disk) gets that member's own disk back if
+@@ -17211,7 +17479,7 @@ static int amd_activate_spare(struct amd_super *super,
+ 	struct amd_disk *d = NULL;
+ 	struct amd_element el;
+ 	struct mdinfo *dev;
+-	int slot, recorded = 0;
++	int slot, recorded = 0, replace = 0;
+ 
+ 	/*
+ 	 * None while a migration growing the capacity runs: the AMD driver
+@@ -17245,6 +17513,11 @@ static int amd_activate_spare(struct amd_super *super,
+ 		if (d)
+ 			break;
+ 	}
++	/* or a member to replace, onto a spare as a rebuild would take */
++	if (!d && amd_replace_wanted(a, v, &slot)) {
++		d = amd_free_spare(super, v, NULL, &el);
++		replace = 1;
++	}
+ 	if (!d)
+ 		return 0;
+ 	/*
+@@ -17285,10 +17558,12 @@ static int amd_activate_spare(struct amd_super *super,
+ 	u->vol = a->info.container_member;
+ 	u->slot = slot;
+ 	u->recorded = recorded;
++	u->replace = replace;
+ 	u->el = el;
+-	dprintf("array %d member %d: spare %d:%d at %llu\n",
++	dprintf("array %d member %d: spare %d:%d at %llu%s\n",
+ 		a->info.container_member, slot, d->major, d->minor,
+-		(unsigned long long)di->data_offset);
++		(unsigned long long)di->data_offset,
++		replace ? ", a replacement" : "");
+ 	return 1;
+ }
+ 
+@@ -17399,6 +17674,8 @@ static int amd_unrecorded_rebuild(struct amd_super *super,
+ 		u->type = AMD_UPDATE_SPARE;
+ 		u->vol = a->info.container_member;
+ 		u->slot = slot;
++		/* beside the slot's member in sync: md replaces that one */
++		u->replace = amd_slot_devs(a, slot) > 1 && amd_md_in_sync(a, slot);
+ 		return 1;
+ 	}
+ 	return 0;
+@@ -17691,6 +17968,7 @@ struct superswitch super_amd = {
+ 	.kill_subarray	= kill_subarray_amd,
+ 	.update_subarray = update_subarray_amd,
+ 	.subarray_spare = subarray_spare_amd,
++	.subarray_replace = subarray_replace_amd,
+ 	.load_container	= load_container_amd,
+ 	.match_home	= match_home_amd,
+ 	.uuid_from_super = uuid_from_super_amd,
+-- 
+2.47.3
+

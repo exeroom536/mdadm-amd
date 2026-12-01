@@ -1,0 +1,78 @@
+From d7addce17b95c94eec2b16479841404fba22970d Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 26 Nov 2026 05:25:44 +0500
+Subject: [PATCH 063/145] super-amd: add a disk whose label was wiped with the
+ DeviceID of its record
+
+mdadm keeps the PD record of a disk that went away (amd_pd_states), so a
+RAID disk whose label was wiped (mdadm --zero-superblock) is still in the
+configuration under the hash of its serial number.  --add refused it, so
+as not to record it twice, while the BIOS menu takes such a disk back as it
+takes any New disk: Delete Array of the Non-RAID array it shows for it
+labels it Ready with the DeviceID of that record (MSI X870E, RAIDCoreDxe
+9.3.3-00277).  Label it again with the DeviceID of its record, as a disk
+that kept its label; the file system checks of a new disk still apply, as
+new data may have followed the wipe.  A disk of the container carrying that
+DeviceID is the one recorded: refused.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 26 ++++++++++++++++++++------
+ 1 file changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 32f3f513..e5059be0 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -7346,7 +7346,7 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ {
+ 	struct amd_super *super = st->sb;
+ 	struct amd_metadata *md = amd_alloc(AMD_SECTOR);
+-	int fd = -1, i, rv = 0, table;
++	int fd = -1, i, rv = 0, table, relabel = 0;
+ 
+ 	super->add_id = 0;
+ 	super->add_checked = 0;
+@@ -7384,7 +7384,14 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ 	 * Windows records a blank NVMe drive so, NOT_INITIALIZE with a Legacy
+ 	 * LD of its own (rcadm -M -id turns the PD into a RAIDCore disk and
+ 	 * drops that LD).  As a RAID disk: its label was wiped while its record
+-	 * stayed.  Here it would get another, random, DeviceID and two records.
++	 * stayed (we keep the PD of a disk that went away, amd_pd_states).  The
++	 * BIOS menu takes such a disk back as it takes any New disk: Delete
++	 * Array of the Non-RAID array it shows for it labels it Ready with the
++	 * DeviceID of that record (MSI X870E, RAIDCoreDxe 9.3.3-00277).  So it
++	 * is labelled again here with the DeviceID of its record, as a disk
++	 * that kept its label is - not given another one and a second record.
++	 * Unless a disk of the container carries that DeviceID: then that one
++	 * is the disk recorded.
+ 	 */
+ 	if (!super->add_id) {
+ 		unsigned char sn[20];
+@@ -7398,12 +7405,19 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ 			goto out;
+ 		}
+ 		if (i >= 0) {
+-			pr_err("%s has no AMD label, but the AMD RAID configuration has it as a RAID disk (was its label wiped?): it would be recorded twice, not adding it\n",
+-			       subdev);
+-			goto out;
++			__u64 id = __le64_to_cpu(super->pd[i]->id.id);
++
++			if (amd_find_disk(super, id)) {
++				pr_err("%s has no AMD label, and the disk the AMD RAID configuration records with its serial number is in the container: not adding it\n",
++				       subdev);
++				goto out;
++			}
++			super->add_id = id;
++			relabel = 1;
+ 		}
+ 	}
+-	if (!super->add_id && !st->force &&
++	/* a wiped label may have been followed by new data */
++	if ((!super->add_id || relabel) && !st->force &&
+ 	    amd_add_holds_data(super, fd, subdev))
+ 		goto out;
+ 	/* a disk new to the configuration takes one more PD record */
+-- 
+2.47.3
+

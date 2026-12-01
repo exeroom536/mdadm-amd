@@ -43,7 +43,7 @@ How each distribution was checked is in [testing.md](testing.md#distributions).
 | Package | What it is |
 |---|---|
 | `mdadm-amd` | mdadm and mdmon with the AMD handler, the udev rule, the `amdraid` mkinitcpio hook and a shutdown hook. Replaces `mdadm`. |
-| `md-bitmap-ext-dkms` | optional: `md_mod` with the md bitmap fix, for Linux 6.18.57 to 6.18.65 and 7.3.0 to 7.3.6 ([details](#the-md-bitmap)) |
+| `md-bitmap-ext-dkms` | optional: `md_mod` with the md bitmap fix, for Linux 6.18.57 to 6.18.66 and 7.3.0 to 7.3.7 ([details](#the-md-bitmap)) |
 
 Manjaro and EndeavourOS build and install them the same way. New EndeavourOS installs build their initramfs with
 dracut, not mkinitcpio: for booting from a volume there, use the dracut module (step 3 of
@@ -94,7 +94,9 @@ sudo mdadm --examine --scan | sudo tee -a /etc/mdadm.conf
 sudo mkinitcpio -P          # the hook copies mdadm.conf into the initramfs
 ```
 
-Mounting by file system UUID works either way.
+Mounting by file system UUID works either way. The container's line has a UUID that changes when the container's
+disk with the lowest DeviceID leaves it or a lower one comes (a disk freed, replaced or added). mdadm still finds
+the lines by the volumes and says "update mdadm.conf": then write the lines and the initramfs again as above.
 
 **Uninstall.** Remove `amdraid` from `HOOKS`, then:
 
@@ -161,6 +163,9 @@ sudo install -m755 /path/to/mdadm-amd/packaging/initramfs-tools/local-bottom-amd
 	/etc/initramfs-tools/scripts/local-bottom/amdraid
 sudo update-initramfs -u
 ```
+
+If mdadm says "update mdadm.conf" (the container's UUID changed, see [Arch Linux](#arch-linux-and-derivatives)
+step 4), run the first and the last of these commands again.
 
 **Uninstall.** Remove `/usr/lib/udev/rules.d/64-amd-raid-assembly.rules`, `/etc/initramfs-tools/hooks/amdraid` and
 `/etc/initramfs-tools/scripts/local-bottom/amdraid`, then:
@@ -271,7 +276,7 @@ Everything except the Arch package builds upstream mdadm at the commit the patch
 ```sh
 git clone https://github.com/md-raid-utilities/mdadm.git upstream-mdadm
 cd upstream-mdadm
-git checkout 4cd7d33c1d2672c40ee3653006c36fe84cd1a545
+git checkout 2a52d0baa827e8b8c9249db6991a267bec018dc2
 git apply /path/to/mdadm-amd/mdadm/mdadm-amd.patch
 make mdadm mdmon
 ```
@@ -282,7 +287,7 @@ same tree.
 ## Checking the installation
 
 ```sh
-mdadm --version                          # mdadm - v4.6-132-g4cd7d33c
+mdadm --version                          # mdadm - v4.6-143-g2a52d0ba
 sudo mdadm --examine /dev/sdX            # "Magic : RAIDCore" on an AMD disk
 sudo mdadm --assemble --scan             # or reboot: udev assembles the volumes
 cat /proc/mdstat
@@ -315,18 +320,18 @@ after a crash.
 
 How to get the fix (optional: everything else works without it):
 
-- **Arch Linux, kernel 6.18.57 to 6.18.65 or 7.3.0 to 7.3.6:** install the `md-bitmap-ext-dkms` package. It builds
+- **Arch Linux, kernel 6.18.57 to 6.18.66 or 7.3.0 to 7.3.7:** install the `md-bitmap-ext-dkms` package. It builds
   `md_mod` from the stable kernel's `drivers/md` with the fix (downloaded from kernel.org and checked by SHA-256)
   and installs it under `/updates/dkms`. The package carries `drivers/md` of 6.18.57 (the same files as in 6.18.57
-  to 6.18.60), 6.18.61 (to 6.18.62), 6.18.63 (and 6.18.64), 6.18.65, 7.3.1 (7.3.0 to 7.3.3), 7.3.4 (and 7.3.5) and 7.3.6, and takes the one of the kernel it
+  to 6.18.60), 6.18.61 (to 6.18.62), 6.18.63 (and 6.18.64), 6.18.65 (and 6.18.66), 7.3.1 (7.3.0 to 7.3.3), 7.3.4 (and 7.3.5) and 7.3.6 (and 7.3.7), and takes the one of the kernel it
   builds for. On any other kernel version it builds nothing, and the stock `md_mod` stays. It needs md built as a
   module (`CONFIG_BLK_DEV_MD=m`). If your kernel enforces module signatures, enroll the DKMS key first. The kernel's
   own `md-mod.ko.zst` stays in place, so `pacman -Qk` finds the kernel package whole.
 - **openSUSE Tumbleweed and other distributions with DKMS, the same kernel versions:** the same module, installed
   by `packaging/dkms/install.sh` ([below](#the-dkms-module-without-the-arch-package)).
 - **Other kernel versions, and kernels with md built in** (`CONFIG_BLK_DEV_MD=y`: Fedora 45, Ubuntu 26.04): apply
-  `kernel/0001-*.patch` and `kernel/0002-*.patch` to the kernel and rebuild it. They apply to 6.18.63, 6.18.65, 7.0.14,
-  7.1.13, 7.2.15, 7.3.1 to 7.3.6, 7.4-rc3 and the mainline of 15 November 2026.
+  `kernel/0001-*.patch` and `kernel/0002-*.patch` to the kernel and rebuild it. They apply to 6.18.63, 6.18.65, 6.18.66, 7.0.14,
+  7.1.13, 7.2.15, 7.3.1 to 7.3.7, 7.4-rc3 and the mainline of 15 November 2026.
 
 To check that the bitmap is in use:
 
@@ -346,11 +351,12 @@ runs `dkms install` for the running kernel and rebuilds its initramfs (`update-i
 otherwise `dracut -f`), from which `md_mod` is loaded when the root is on a volume. A version installed before is
 removed first.
 
-It builds for the same kernels as the package, 6.18.57 to 6.18.65 and 7.3.0 to 7.3.6, and needs md built as a
-module. openSUSE Tumbleweed has it so; Fedora 45 and Ubuntu 26.04 build md into the kernel, and there the script
-stops: only a kernel rebuilt with the fix helps. A distribution kernel of these versions may still carry md changes
-of its own: Tumbleweed 7.3.3 has the stable `drivers/md`; on another distribution compare its kernel's `drivers/md`
-first (`packaging/dkms/md-bases.sh` shows which stable releases share these files).
+It builds for the same kernels as the package, 6.18.57 to 6.18.66 and 7.3.0 to 7.3.7, and needs md built as a
+module. openSUSE Tumbleweed has it so, and Debian's 7.3 kernels (`7.3.4+deb13-cloud-amd64` was tried in a VM; 1.6.4
+and earlier built nothing for a version with `+`); Fedora 45 and Ubuntu 26.04 build md into the kernel, and there
+the script stops: only a kernel rebuilt with the fix helps. A distribution kernel of these versions may still carry
+md changes of its own: Tumbleweed 7.3.3 has the stable `drivers/md`; on another distribution compare its kernel's
+`drivers/md` first (`packaging/dkms/md-bases.sh` shows which stable releases share these files).
 
 **1. Packages:** DKMS, the headers of the running kernel, `patch` and `curl`. On openSUSE the devel package must be
 the version of the running kernel: after a kernel update, reboot first. Elsewhere, install the same with the

@@ -1,0 +1,427 @@
+From 1772c8a35c4afb4a6ecf37e178172d5310e5123a Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 05:13:23 +0500
+Subject: [PATCH 064/145] super-amd: --zero-superblock of a disk out of its
+ container drops its record
+
+A disk taken out of an AMD container (--remove) and wiped stayed in the
+configuration on the other disks: mdmon kept its PD record OFFLINE, with
+its spare roles, and mdadm 1.6.1 refused to --add it back.  AMD's Clear
+Metadata (RAIDXpert2, rcadm -M -cm; rcblob RC_InitializeDevice with
+ClearMetadataOnly) frees such a disk in one step: the label goes and the
+configuration no longer has it as a RAID disk; the AMD drivers drop the
+PD of a disk gone at their next start.  The BIOS menu has no such step
+(its "Convert to Legacy Disk" form is not reachable in RAIDCoreDxe
+9.3.3-00277) and shows a wiped disk New, as any blank one.
+
+So once --zero-superblock has wiped the label, the running container the
+disk belongs to drops its PD record and its dedicated spare entries
+(FORGET, through mdmon, or written here as --remove does without it), if
+no volume has a member on it - then it stays recorded, as its member is
+missing.  The wipe mdadm --add makes before it initializes a disk keeps
+the record.  The container UUID, from the lowest DeviceID, follows in the
+map when that disk goes.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in  |   8 ++
+ super-amd.c | 243 +++++++++++++++++++++++++++++++++++++++++++++++++---
+ 2 files changed, 239 insertions(+), 12 deletions(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index b6fb2dc2..749ee721 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -1776,6 +1776,14 @@ overwritten with zeros.  With
+ the block where the superblock would be is overwritten even if it
+ doesn't appear to be valid.
+ 
++For AMD RAID, the AMD label of the device is wiped, with the partition
++table AMD wrote in its first sector.  If the device was removed from an AMD
++container that is running and no volume has a member on it, the configuration
++on the disks of the container drops the device too, as Clear Metadata of
++RAIDXpert2 does, and a later
++.B \-\-add
++takes it as a new disk.  A device a volume still has stays recorded.
++
+ .B Note:
+ Be careful when calling \-\-zero\-superblock with clustered raid. Make sure
+ the array isn't used or assembled in another cluster node before executing it.
+diff --git a/super-amd.c b/super-amd.c
+index e5059be0..6f2d0f46 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -530,6 +530,7 @@ struct amd_disk {
+ #define AMD_UPDATE_ROLE		8	/* a spare role: struct amd_update_role */
+ #define AMD_UPDATE_GROW		9	/* --grow a RAIDABLE: @major = volume, @id = LD */
+ #define AMD_UPDATE_MIGRATE	10	/* --grow --size, --level=10: struct amd_update_migrate */
++#define AMD_UPDATE_FORGET	11	/* --zero-superblock of a disk out of the container: @id */
+ struct amd_update_role {
+ 	int type;
+ 	int vol;		/* the volume, or -1: the global role */
+@@ -749,6 +750,8 @@ static struct active_array *amd_vol_array(struct supertype *st, int vol);
+ static int amd_spare_count(struct amd_super *super, struct amd_vol *v);
+ static void amd_apply_role(struct amd_super *super,
+ 			   const struct amd_update_role *u);
++static int amd_forget_pd(struct amd_super *super, __u64 id);
++static void amd_forget(struct supertype *st, struct amd_super *one, int fd);
+ static int amd_label_spare(int fd, __u64 id, __u32 spare);
+ static int amd_pd_index(struct amd_super *super, __u64 id);
+ static int amd_disk_in_volumes(struct amd_super *super, __u64 id);
+@@ -7335,6 +7338,13 @@ static int amd_add_holds_data(struct amd_super *super, int fd, char *subdev)
+ 	return foreign;
+ }
+ 
++/*
++ * The disk mdadm --add is taking: Manage wipes it (Kill, store_super_amd)
++ * between amd_check_add and add_to_super_amd, and that wipe is no
++ * --zero-superblock of the user's - its PD record stays (amd_forget).
++ */
++static dev_t amd_add_rdev;
++
+ /*
+  * mdadm --add of @subdev to the container, before Manage wipes the disk
+  * (Kill) and hands it to add_to_super_amd blank.  mdmon records the disk,
+@@ -7347,6 +7357,7 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ 	struct amd_super *super = st->sb;
+ 	struct amd_metadata *md = amd_alloc(AMD_SECTOR);
+ 	int fd = -1, i, rv = 0, table, relabel = 0;
++	struct stat stb;
+ 
+ 	super->add_id = 0;
+ 	super->add_checked = 0;
+@@ -7428,6 +7439,8 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ 	}
+ 	super->add_checked = 1;
+ 	rv = 1;
++	if (fstat(fd, &stb) == 0)
++		amd_add_rdev = stb.st_rdev;
+ out:
+ 	close_fd(&fd);
+ 	free(md);
+@@ -8604,6 +8617,26 @@ static int amd_insert_pd(struct amd_super *super, const struct amd_pd *rec)
+ 	return 0;
+ }
+ 
++/*
++ * Cut PD record @p out of the packet: the LD section and the sections
++ * behind it move down (amd_insert_pd backwards).
++ */
++static void amd_cut_pd(struct amd_super *super, int p)
++{
++	struct amd_packet_header *h = super->packet;
++	char *pk = super->packet;
++	unsigned int size = sizeof(struct amd_pd);
++	unsigned int at = (char *)super->pd[p] - pk;
++
++	memmove(pk + at, pk + at + size, super->packet_len - at - size);
++	memset(pk + super->packet_len - size, 0, size);
++	h->pd_size = __cpu_to_le32(__le32_to_cpu(h->pd_size) - size);
++	h->ld_offset = __cpu_to_le32(__le32_to_cpu(h->ld_offset) - size);
++	amd_move_sections(h, at, -(int)size);
++	amd_trim_packet(super);
++	amd_reparse(super);
++}
++
+ /* Is disk @id in an element of @v (or of its second LD copy)? */
+ static int amd_vol_has_disk(const struct amd_vol *v, __u64 id)
+ {
+@@ -9509,9 +9542,29 @@ out:
+ 
+ static int store_super_amd(struct supertype *st, int fd)
+ {
+-	/* Kill() frees the loaded metadata before asking us to store it */
+-	if (st->sb == NULL)
+-		return amd_erase(fd);
++	struct amd_super *one;
++	int rv;
++
++	/*
++	 * Kill() frees the loaded metadata before asking us to store it.  The
++	 * label is read again first: once it is wiped, the configuration
++	 * of the disk's set can drop its record (amd_forget).  Not before: a
++	 * disk whose label stayed while its record went would look like one
++	 * of another set, with the volumes its own stale packet lists.
++	 */
++	if (st->sb == NULL) {
++		one = amd_new_super();
++		if (amd_load_disk(one, fd, NULL, 0) != 0 || !one->disks) {
++			amd_free(one);
++			one = NULL;
++		}
++		rv = amd_erase(fd);
++		if (rv == 0 && one)
++			amd_forget(st, one, fd);
++		if (one)
++			amd_free(one);
++		return rv;
++	}
+ 	pr_err("storing AMD metadata on a single disk is not supported (volumes take --update-subarray)\n");
+ 	return 1;
+ }
+@@ -13799,6 +13852,7 @@ static const unsigned int amd_update_size[] = {
+ 	[AMD_UPDATE_ROLE]	= sizeof(struct amd_update_role),
+ 	[AMD_UPDATE_GROW]	= sizeof(struct amd_update_disk),
+ 	[AMD_UPDATE_MIGRATE]	= sizeof(struct amd_update_migrate),
++	[AMD_UPDATE_FORGET]	= sizeof(struct amd_update_disk),
+ };
+ 
+ /*
+@@ -13825,7 +13879,8 @@ static int amd_update_type(const struct metadata_update *update)
+ 
+ /*
+  * The updates mdadm sends (--create, --add, --kill-subarray,
+- * --update-subarray, spare roles, --grow); mdmon makes the others itself.
++ * --update-subarray, spare roles, --grow, --zero-superblock); mdmon makes
++ * the others itself.
+  */
+ static int amd_prepare_update(struct supertype *st,
+ 			      struct metadata_update *update)
+@@ -13846,6 +13901,7 @@ static int amd_prepare_update(struct supertype *st,
+ 	case AMD_UPDATE_ROLE:
+ 	case AMD_UPDATE_GROW:
+ 	case AMD_UPDATE_MIGRATE:
++	case AMD_UPDATE_FORGET:
+ 		break;
+ 	default:
+ 		return 0;
+@@ -14061,6 +14117,9 @@ static void amd_process_update(struct supertype *st,
+ 	case AMD_UPDATE_MIGRATE:
+ 		amd_migrate_update(st, buf, update->len);
+ 		break;
++	case AMD_UPDATE_FORGET:
++		amd_forget_pd(super, ((const struct amd_update_disk *)buf)->id);
++		break;
+ 	}
+ }
+ 
+@@ -14506,6 +14565,49 @@ static void amd_apply_role(struct amd_super *super,
+ 		"no dedicated spare");
+ }
+ 
++/*
++ * FORGET (monitor, or mdadm with no mdmon: amd_apply_here): disk @id, its
++ * label wiped by --zero-superblock, is no disk of the configuration any
++ * more.  AMD's Clear Metadata (RAIDXpert2 "the device becomes a New/Legacy
++ * device", rcadm -M -cm: rcblob RC_InitializeDevice @00168810 with
++ * ClearMetadataOnly) takes the disk's elements out of every LD, makes its
++ * PD NOT_INITIALIZE with SpareInfo 0 and clears the label; RAIDXpert2
++ * offers it for a disk in no volume only, and so does this.  Its dedicated
++ * spare entries go, and its PD record, as the AMD drivers drop the PD of a
++ * disk gone at their next start (rcraid, rcraid.sys): a NOT_INITIALIZE one
++ * would have mdadm --add refuse the disk (amd_check_add), and the BIOS
++ * records a blank disk anew anyway - with a Non-RAID array, which Delete
++ * Array turns into an initialized disk (RAIDCoreDxe 9.3.3-00277, q26free).
++ * 0, or -1 if it stays (said in the kernel log).
++ */
++static int amd_forget_pd(struct amd_super *super, __u64 id)
++{
++	struct amd_disk *d = amd_find_disk(super, id);
++	int vol, p;
++
++	if (amd_pd_index(super, id) < 0)
++		return 0;
++	if (amd_disk_in_volumes(super, id) || (d && !d->removed)) {
++		amd_kmsg("disk %016llx stays in the configuration: %s",
++			 (unsigned long long)id, d && !d->removed ?
++			 "it is in the container" : "a volume has it");
++		return -1;
++	}
++	for (vol = 0; vol < super->nvol; vol++)
++		amd_drop_dedicated(super, vol, id);
++	p = amd_pd_index(super, id);
++	amd_cut_pd(super, p);
++	super->config_dirty = 1;
++	dprintf("disk %016llx: no PD record\n", (unsigned long long)id);
++	return 0;
++}
++
++/* amd_mdmon_recorded of --zero-superblock: disk @id has no PD record */
++static int amd_lacks_pd(struct amd_super *super, const void *id)
++{
++	return amd_pd_index(super, *(const __u64 *)id) < 0;
++}
++
+ /*
+  * The DeviceID in the AMD label of @devname, or 0 (no label of ours, or
+  * the disk is gone).  With @fdp, the disk is opened for writing and the
+@@ -14717,18 +14819,29 @@ static void amd_drop_updates(struct supertype *st)
+ 	st->update_tail = NULL;
+ }
+ 
++/* amd_apply_here of update @mu: -1 if it is turned down (in the kernel log) */
++static int amd_apply_one(struct amd_super *super, struct metadata_update *mu)
++{
++	if (amd_update_type(mu) == AMD_UPDATE_FORGET)
++		return amd_forget_pd(super,
++				     ((const struct amd_update_disk *)mu->buf)->id);
++	amd_apply_role(super, (const void *)mu->buf);
++	return 0;
++}
++
+ /*
+- * subarray_spare_amd of the container with no mdmon to record the roles
+- * queued (no volume under it runs: only RAID0 or Volume, or all stopped):
++ * The updates queued for mdmon with no mdmon to record them (no volume of
++ * the container runs: only RAID0 or Volume, or all stopped) - the spare
++ * roles subarray_spare_amd of the container drops, FORGET of amd_forget:
+  * this process applies them and writes the configuration, as it does for
+  * --kill-subarray.  To a copy read afresh: the one loaded still says what
+  * the roles were (amd_say_dropped).  0, or -1 if it was not written.
+  */
+-static int amd_drop_roles_here(struct supertype *st)
++static int amd_apply_here(struct supertype *st)
+ {
+ 	struct supertype *tst = dup_super(st);
+ 	struct metadata_update *mu;
+-	int fd, rv = -1;
++	int fd, rv = -1, refused = 0;
+ 
+ 	/*
+ 	 * Read and written under the exclusive open of the container that
+@@ -14738,9 +14851,9 @@ static int amd_drop_roles_here(struct supertype *st)
+ 	fd = open_dev_excl(st->container_devnm);
+ 	if (is_fd_valid(fd) && tst->ss->load_container(tst, fd, NULL) == 0) {
+ 		for (mu = st->updates; mu; mu = mu->next)
+-			amd_apply_role(tst->sb, (const void *)mu->buf);
++			refused |= amd_apply_one(tst->sb, mu);
+ 		amd_repair_legacy(tst->sb, 1);	/* as -C does */
+-		rv = amd_write_changed(tst->sb) ? -1 : 0;
++		rv = refused || amd_write_changed(tst->sb) ? -1 : 0;
+ 		tst->ss->free_super(tst);
+ 	}
+ 	close_fd(&fd);
+@@ -14818,7 +14931,7 @@ static char *amd_dev_file(char *devname)
+  * has left the container): a global hot spare that is still here loses the
+  * role - it stays an initialized AMD RAID disk, as after Unassign Hot Spare
+  * in the menu; a disk that is gone keeps its role.  mdmon records it in the
+- * configuration (this process, if no mdmon runs: amd_drop_roles_here); the
++ * configuration (this process, if no mdmon runs: amd_apply_here); the
+  * global role is in the disk's label too, which mdadm
+  * writes only once the configuration on the disks has the change: a label
+  * without the role the PD still has would have the BIOS drop it at the
+@@ -14885,7 +14998,7 @@ static int subarray_spare_amd(struct supertype *st, char *subarray,
+ 			pr_err("%s: mdmon did not change its spare roles (see dmesg)\n",
+ 			       devname);
+ 	} else {
+-		rv = amd_drop_roles_here(st);
++		rv = amd_apply_here(st);
+ 	}
+ 	if (rv) {
+ 		rv = 1;
+@@ -14915,6 +15028,112 @@ out:
+ 	return rv;
+ }
+ 
++/*
++ * The container UUID comes from its lowest DeviceID (amd_container_uuid):
++ * the disk dropped had it.  The map of running container @devnm follows the
++ * configuration on its disks, as amd_new_container_uuid does when a disk
++ * added brings a lower one.
++ */
++static void amd_forgot_lowest(struct supertype *st, char *devnm)
++{
++	struct supertype *tst = dup_super(st);
++	struct map_ent *map = NULL, *me;
++	int fd, uuid[4];
++	__u64 id = 0;
++	char buf[64];
++
++	fd = open_dev(devnm);
++	if (is_fd_valid(fd) && tst->ss->load_container(tst, fd, NULL) == 0) {
++		id = ((struct amd_super *)tst->sb)->container_id;
++		tst->ss->free_super(tst);
++	}
++	close_fd(&fd);
++	free(tst);
++	if (!id)
++		return;
++	amd_uuid("container", AMD_SERIAL, id, uuid);
++	map_lock(&map);
++	me = map_by_devnm(&map, devnm);
++	if (me)
++		amd_map_set_uuid(&map, me, uuid);
++	map_unlock(&map);
++	pr_err("the UUID of container /dev/%s becomes %s (update mdadm.conf if it names the container)\n",
++	       devnm, amd_uuid_text(uuid, buf));
++}
++
++/*
++ * mdadm --zero-superblock has wiped the label of a disk (@one: what it
++ * held) that is out of its container, which runs (/proc/mdstat): the
++ * configuration on the disks of the container drops the disk's record too
++ * (amd_forget_pd), so that the disk is a new one to AMD and to mdadm --add.
++ * Without that, a disk wiped stays a RAID disk of the configuration, with
++ * no label: the BIOS shows it New all the same (as any blank disk: it gets
++ * a Non-RAID array, which Delete Array turns into an initialized disk -
++ * RAIDCoreDxe 9.3.3-00277, q26free), but mdmon keeps it OFFLINE and its
++ * spare roles.  A disk a volume has stays recorded: its member is missing,
++ * and the disk may come back (as a replacement it is --add'ed again).  A
++ * set not running is left as it is: its disks are not known here.  The
++ * disk that mdadm --add wipes keeps its record (amd_add_rdev).
++ */
++static void amd_forget(struct supertype *st, struct amd_super *one, int fd)
++{
++	__u64 id = one->disks->device_id;
++	char devnm[MD_NAME_MAX], name[MD_NAME_MAX + 5];
++	char *nm;
++	struct amd_update_disk *u;
++	struct supertype *cst;
++	struct amd_super *set;
++	struct stat stb;
++	int vol, rv, lowest;
++
++	if (fstat(fd, &stb) != 0 || stb.st_rdev == amd_add_rdev)
++		return;
++	set = amd_running_set(one, devnm);
++	if (!set)
++		return;
++	nm = fd2devnm(fd);
++	snprintf(name, sizeof(name), "%s%s", nm ? "/dev/" : "", nm ? nm : "the disk");
++	if (amd_pd_index(set, id) < 0)
++		goto out;
++	if (amd_find_disk(set, id)) {
++		pr_err("%s: still in container /dev/%s, it stays a disk of its AMD RAID configuration\n",
++		       name, devnm);
++		goto out;
++	}
++	for (vol = 0; vol < set->nvol; vol++)
++		if (amd_vol_has_disk(&set->vol[vol], id)) {
++			pr_err("%s: subarray-%d of /dev/%s has a member on it, it stays a disk of its AMD RAID configuration\n",
++			       name, vol, devnm);
++			goto out;
++		}
++	lowest = id == set->container_id;
++
++	cst = dup_super(st);
++	snprintf(cst->container_devnm, sizeof(cst->container_devnm), "%s", devnm);
++	cst->update_tail = &cst->updates;
++	u = xcalloc(1, sizeof(*u));
++	u->type = AMD_UPDATE_FORGET;
++	u->id = id;
++	append_metadata_update(cst, u, sizeof(*u));
++	if (mdmon_running(devnm))
++		rv = amd_mdmon_recorded(cst, amd_lacks_pd, &id);
++	else
++		rv = amd_apply_here(cst);
++	amd_drop_updates(cst);
++	free(cst);
++	if (rv) {
++		pr_err("%s: still recorded in the AMD RAID configuration of /dev/%s (see dmesg)\n",
++		       name, devnm);
++		goto out;
++	}
++	pr_err("%s: dropped from the AMD RAID configuration of /dev/%s\n",
++	       name, devnm);
++	if (lowest)
++		amd_forgot_lowest(st, devnm);
++out:
++	amd_free(set);
++}
++
+ /*
+  * The element of spare @d for @v at the LBA of the others: md writes the
+  * bits of an md bitmap there on every member (amd_mdbm_lba).  The AMD
+-- 
+2.47.3
+

@@ -1,0 +1,46 @@
+From e340c09565d37625bff45ae58709c23abaa3e92a Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 00:50:36 +0500
+Subject: [PATCH 080/145] mdadm.8: AMD: a copy of a disk
+
+Which of two disks with one DeviceID mdadm takes, that mdmon makes the
+copy older, and that the firmware does not read a copy in place of its
+original (in a VM, RAIDCoreDxe 9.3.3-00277).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index 519ad728..7ef35114 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -461,6 +461,24 @@ is taken only if it has none of these,
+ .B \-\-force
+ or not: it becomes a RAID disk and its Legacy array is dropped, as
+ Initialize of the AMD tools does.
++A whole-disk copy of a disk (dd, a cloning tool) carries its DeviceID.
++Of two such disks attached, mdadm takes the one with the newer
++configuration, then the one md runs a volume on, then the one the
++DeviceID was made for (from its serial number, as the firmware finds
++disks); the other is not used (mdadm and the kernel log say so), and
++mdmon writes the configuration again, so that the copy is older from then
++on.  The Windows driver does not go by that: of two such disks it takes the
++one on the lower port, the copy too.  Detach the copy, or, once it has left
++the container
++.RB ( \-\-remove ),
++wipe it with
++.BR \-\-zero\-superblock .
++Nothing is written to the
++copy;
++.B \-\-add
++of it makes it a new disk.  The firmware menu shows a copy as a New disk
++and does not read it in place of its original, which has the other serial
++number: a volume booted through the firmware needs the original disk.
+ A volume is created on all its disks:
+ .B missing
+ is refused, as with IMSM.
+-- 
+2.47.3
+

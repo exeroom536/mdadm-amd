@@ -1,7 +1,7 @@
-From 7b7173c4ad6b10618701d231d438daca42c4e6c2 Mon Sep 17 00:00:00 2001
+From 9f99b7551afe25e32057d286bc7ce4e51686c851 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:33 +0500
-Subject: [PATCH 40/62] platform-intel: export read_efi_variable() and
+Subject: [PATCH 040/145] platform-intel: export read_efi_variable() and
  EFI_GUID()
 
 Platforms other than Intel's also tell the OS about their RAID firmware in

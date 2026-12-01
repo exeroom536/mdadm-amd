@@ -22,11 +22,15 @@ keeps the metadata where the BIOS and Windows expect it.
 - **Create** containers and volumes that the BIOS menu and the Windows driver show as Normal.
 - **mdmon** keeps the volumes' state, initializes them, and rebuilds onto spares or a returning disk the way the AMD
   driver does; an interrupted rebuild goes on after a reboot from where it stopped.
-- **Migrate** as AMD does: a RAIDABLE volume into a RAID1; a RAID1, RAID10 or RAID5 to a larger size in place; a
-  RAID0 into a RAID10; more disks for a RAID0 or a RAID5; a RAID1 of two into a RAID5. A migration stopped midway
-  goes on at the next assembly; the AMD drivers finish one this mdadm started, and the other way round.
-- **Change the stripe size** of a RAID5 or RAID10 in place (`--grow --chunk`), which AMD's own tools cannot do; the
-  BIOS menu and the Windows driver take the result.
+- **Migrate** as AMD does: a RAIDABLE volume into a RAID1 or a RAID0; a RAID1, RAID10 or RAID5 to a larger size in
+  place; a RAID0 into a RAID10 and back; more disks for a RAID0 or a RAID5; a RAID1 of two into a RAID5; one more
+  disk at the end of a Volume. A migration stopped midway goes on at the next assembly; the AMD drivers finish one
+  this mdadm started, and the other way round.
+- **Change the stripe size** of a RAID0, RAID5 or RAID10 in place (`--grow --chunk`), which AMD's own tools cannot
+  do; the BIOS menu and the Windows driver take the result.
+- **Manage** as AMD's tools do: replace a disk while the volume runs (`--replace`), delete any volume, hide one, set
+  its preferred mirror and background scan, zero it at create, free a disk, force a volume with failed members
+  back, re-create a deleted one.
 - **Boot from a volume**: mkinitcpio, initramfs-tools and dracut, with a clean shutdown of the root volume.
 - **md write-intent bitmap** for RAID1, RAID10 and RAID5: after a crash only the parts being written are resynced.
 - **Repairs** the Legacy record of the system disk that the BIOS menu can break.
@@ -38,7 +42,7 @@ keeps the metadata where the BIOS and Windows expect it.
 | RAID1 | ✓ | ✓ | 2 disks |
 | RAID10 | ✓ | ✓ | 2 × n disks |
 | RAID5 | ✓ | ✓ | 3 to 8 disks |
-| RAIDABLE | ✓ | ✓ | one disk, grows into a RAID1 |
+| RAIDABLE | ✓ | ✓ | one disk, grows into a RAID1 or a RAID0 |
 | RAID6, RAID50 | — | — | no AMD platform is known to enable them |
 
 ## Quick start
@@ -76,15 +80,19 @@ More — spares, RAIDABLE, the md bitmap, failed disks, booting — in [docs/usa
 
 - One AMD board tested so far; NVMe arrays only in emulation. See [docs/testing.md](docs/testing.md).
 - Migrations tried on real hardware, with the BIOS menu and Windows: growing a RAID1, a RAID10 or a RAID5 in place,
-  more disks for a RAID0 or a RAID5, a RAID1 of two into a RAID5, the
-  stripe size of a RAID5 and of a RAID10. RAID0 → RAID10 only in emulation.
+  RAID0 → RAID10, more disks for a RAID0 or a RAID5, a RAID1 of two into a RAID5, the stripe size of a RAID5 and
+  of a RAID10. RAIDABLE → RAID0, RAID10 → RAID0, the stripe size of a RAID0, a Volume grown with `--add` and
+  `--replace` only in emulation (the BIOS menu, AMD's Linux driver) and, but for the Volume, with Windows in a VM.
+- Kernels before 7.3 (6.1, 6.6, 6.12 and 6.18 LTS, 7.2.y) can put the first chunk of a write in the wrong place if
+  it comes as a RAID10 reshape starts (`--grow --chunk` or more disks, any metadata); 1.6.5 holds writes off for that moment,
+  1.6.4 and earlier do not ([CHANGELOG](CHANGELOG.md)).
 - A second migration of a volume whose data a migration moved already (more disks again in place, through AMD's
   log of the data; the stripe size, the data going back up): on real hardware a RAID5 and a RAID10, finished by
   the Windows driver; other levels in emulation with AMD's Linux driver. More disks and another stripe size at once are refused for such a volume.
 - No 4Kn disks (AMD has no format for them), no `missing` disks at create, one AMD disk set per system.
 - `--create` stays within what the BIOS menu allows (8 disks per volume, 12 arrays); `--force` goes past it.
 - The md bitmap on kernels 6.18 and later needs an md fix from `kernel/`. The optional `md-bitmap-ext-dkms` package
-  carries it for Linux 6.18.57–6.18.65 and 7.3.0–7.3.6; without it volumes run without the md bitmap
+  carries it for Linux 6.18.57–6.18.66 and 7.3.0–7.3.7; without it volumes run without the md bitmap
   ([details](docs/install.md#the-md-bitmap)).
 
 ## Documentation
@@ -95,7 +103,7 @@ More — spares, RAIDABLE, the md bitmap, failed disks, booting — in [docs/usa
 | [Usage](docs/usage.md) | creating and managing arrays, spares, failures, compatibility with the BIOS and Windows |
 | [Testing](docs/testing.md) | what was tested where, what was not, what is not supported |
 | [Development](docs/development.md) | repository layout, the patch series, the kernel and util-linux patches |
-| [Tests](tests/README.md) | the test suite (856 checks on loop devices) and how to run it |
+| [Tests](tests/README.md) | the test suite (865 checks on loop devices) and how to run it |
 | [Format](docs/format.md) | the on-disk format, with a source for each statement (in Russian) |
 | [Firmware bugs](docs/firmware-bugs.md) | known problems of the AMD RAID firmware |
 | [AMD drivers](docs/amd-drivers.md) | how AMD's drivers, firmware and menu behave differently from md, and what mdadm does about it |
@@ -113,12 +121,12 @@ More — spares, RAIDABLE, the md bitmap, failed disks, booting — in [docs/usa
 - [x] More disks for a RAID0 or a RAID5, RAID1 → RAID5
 - [x] Stripe size change, which AMD's own tools do not offer
 - [x] A second migration of a volume whose data a migration already moved (AMD's log of the data)
-- [ ] Hot replacement of a disk (`--replace`, `--with`); removing a volume from the middle of a container, RAID10 → RAID0
-- [ ] RAIDABLE → RAID0; growing a Volume with `--add`
-- [ ] Spare policies: `POLICY action=spare`, `spare-group` in `--monitor`, an AMD container as a donor of spares
-- [ ] Freeing a disk; taking a disk that Windows marked as a Legacy disk
-- [ ] AMD's Prefer Read as md write-mostly, the background scan setting, zeroing at `--create`
-- [ ] Forced assembly of a volume with failed disks; re-creating a deleted volume
+- [x] Hot replacement of a disk (`--replace`, `--with`); removing a volume from the middle of a container, RAID10 → RAID0
+- [x] RAIDABLE → RAID0; growing a Volume with `--add`
+- [x] Spare policies: `POLICY action=spare`, `spare-group` in `--monitor`, an AMD container as a donor of spares
+- [x] Freeing a disk; taking a disk that Windows marked as a Legacy disk
+- [x] AMD's Prefer Read as md write-mostly, the background scan setting, zeroing at `--create`
+- [x] Forced assembly of a volume with failed disks; re-creating a deleted volume
 - [ ] TRIM on a volume again after md turned it off (a block layer fix as a DKMS module)
 - [ ] The md bitmap carried into AMD's map, so that Windows resyncs only the dirty parts after a crash
 

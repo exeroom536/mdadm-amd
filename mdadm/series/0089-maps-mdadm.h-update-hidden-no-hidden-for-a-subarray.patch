@@ -1,0 +1,48 @@
+From cececf1950ff02ab331a6871073df9986572dd03 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 03:06:58 +0500
+Subject: [PATCH 089/145] maps, mdadm.h: --update=hidden / no-hidden for a
+ subarray
+
+AMD RAIDXpert2 can hide a volume from the OS (Hide / Un-Hide in the
+firmware menu and the Windows tools, rcadm -M -h / -uh): the AMD drivers
+give it no disk.  Add the options for the AMD handler to set and clear
+that in its metadata.  Like the other subarray options they are refused
+by Update_subarray() while the array runs: md cannot give a running
+array up the way the AMD driver drops the disk of a volume it hides.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ maps.c  | 2 ++
+ mdadm.h | 2 ++
+ 2 files changed, 4 insertions(+)
+
+diff --git a/maps.c b/maps.c
+index 2db5a8e0..531d80f2 100644
+--- a/maps.c
++++ b/maps.c
+@@ -178,6 +178,8 @@ mapping_t update_options[] = {
+ 	{ "no-read-cache", UOPT_NO_READ_CACHE },
+ 	{ "write-back", UOPT_WRITE_BACK },
+ 	{ "no-write-back", UOPT_NO_WRITE_BACK },
++	{ "hidden", UOPT_HIDDEN },
++	{ "no-hidden", UOPT_NO_HIDDEN },
+ 	{ "sparc2.2", UOPT_SPARC22 },
+ 	{ "super-minor", UOPT_SUPER_MINOR },
+ 	{ "summaries", UOPT_SUMMARIES },
+diff --git a/mdadm.h b/mdadm.h
+index a0bffc9e..363c25cd 100644
+--- a/mdadm.h
++++ b/mdadm.h
+@@ -503,6 +503,8 @@ enum update_opt {
+ 	UOPT_NO_READ_CACHE,
+ 	UOPT_WRITE_BACK,
+ 	UOPT_NO_WRITE_BACK,
++	UOPT_HIDDEN,		/* AMD: hidden from the OS, not started */
++	UOPT_NO_HIDDEN,
+ 	UOPT_SUBARRAY_ONLY,
+ 	UOPT_SPARC22,
+ 	UOPT_SUPER_MINOR,
+-- 
+2.47.3
+

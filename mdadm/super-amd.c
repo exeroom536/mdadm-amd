@@ -77,6 +77,7 @@
 #define AMD_DST_LD		0x25bd
 
 /* RC_DeviceType of a PD record */
+#define AMD_DEV_UNKNOWN		0
 #define AMD_DEV_RAIDCORE_DISK	0x1200
 #define AMD_DEV_RAIDCORE_CORE	0x1201
 #define AMD_DEV_LEGACY		0x1203
@@ -100,6 +101,24 @@
 
 /* Attribute bits */
 #define AMD_ATTR_BITMAP		0x1	/* the volume keeps a write-intent bitmap */
+/* only shown by --examine (rcblob 9.3.3) */
+#define AMD_ATTR_BITMAP_CHECK	0x4	/* bits set in it: a check is due (RC_ConfigBitmap) */
+#define AMD_ATTR_RAID5_RMW	0x100	/* RAID5 stripe writes (RC_DetermineRAID56StripeType) */
+/*
+ * Hidden from the OS (Hide in the menu, rcadm -M -h): the AMD driver gives
+ * it no disk (rcblob RC_STH_SyncLogicalArrays @00102460), the menu adds
+ * ", Hidden" (RAIDCoreDxe FUN_0000e410).  rcblob RC_SetAttribute @00166900.
+ * The AMD driver hides a volume so while it zeroes it (rcadm -C -z).
+ */
+#define AMD_ATTR_HIDDEN		0x200
+/*
+ * Background scan on (rcadm -M -sa on): the AMD driver checks the volume
+ * round after round (rcblob RC_ConfigArrayScan @00133d20 and
+ * RC_GetNextArrayScanDevice @001907a0 take only LDs with it), its progress
+ * in a log at AllocatedSpace + 2 of element [0][0] (RC_ArrayScanLogIo
+ * @001949c0) that mdmon leaves alone, as the md bitmap does.
+ */
+#define AMD_ATTR_SCAN		0x400
 
 /* RC_LogicalDevice.Cache: the AMD driver's cache (RAIDCoreDxe FUN_0001d234, FUN_000158d4) */
 #define AMD_CACHE_READ		0x80000000	/* menu "Read Cache": read-ahead */
@@ -138,6 +157,7 @@
 #define AMD_TRANSFORM_CREATE_REDUNDANCY	0x5355	/* initialization of a new volume */
 #define AMD_TRANSFORM_CHECK_REDUNDANCY	0x5356	/* Verify, rcadm -M -cs */
 #define AMD_TRANSFORM_RESTORE_SEGMENTS	0x5358	/* rebuild onto a spare */
+#define AMD_TRANSFORM_CREATE_ZERO	0x535b	/* a new volume zeroed, rcadm -C -z */
 #define AMD_TRANSFORM_STARTED	0xa1a1
 #define AMD_TRANSFORM_FAILED	0xa1a4
 #define AMD_TRANSFORM_COMPLETED	0xa1a6
@@ -160,6 +180,7 @@
 
 /* SpareInfo of a PD: a global hot spare */
 #define AMD_SPARE_GLOBAL	0x100
+#define AMD_MAX_DEDICATED	4	/* RC_CoreLogicalDevice SpareListSize */
 
 /* element flags that take a member out of service */
 #define AMD_ELEMENT_UNUSABLE	0x4030
@@ -202,6 +223,21 @@ struct amd_metadata {		/* LBA 0x5000 */
 	__u64 mbr_checksum;
 	__u32 reserved[112];
 } __attribute__((packed));
+
+/*
+ * The disk's cache as RAIDXpert2 sets it ("Change Cache Properties for
+ * Disks", rcadm -M -cd), in the low bits of the label's Features [rcblob
+ * 9.3.3 RC_UpdateDeviceFeature @00168280]: on, or as the disk has it
+ * (DEFAULT, what a new label has).  rcadm -cd nc/r/w/rw clears both
+ * DEFAULT bits and sets 0x0/0x2/0x1/0x3, SMART (0x4) kept; the AMD driver
+ * sets the disk so (SET FEATURES) as rcadm does and again each time it
+ * starts, a write cache turned on as well as off; NVMe it leaves alone
+ * (rcraid 9.3.3-00302, rcadm 9.3.0, q26nc).
+ */
+#define AMD_DF_WRITE_CACHE	0x1
+#define AMD_DF_READ_AHEAD	0x2
+#define AMD_DF_WRITE_DEFAULT	0x8
+#define AMD_DF_READ_DEFAULT	0x10
 
 struct amd_commit {		/* LBA 0x5001 */
 	__u64 checksum;		/* over 0x08..0x1ff */
@@ -525,11 +561,16 @@ struct amd_disk {
 #define AMD_UPDATE_REMOVE	3
 #define AMD_UPDATE_ADD		4
 #define AMD_UPDATE_ATTACH	5	/* amd_update_attach */
-#define AMD_UPDATE_KILL		6	/* mdadm --kill-subarray: @major = volume, @id = its LD */
+#define AMD_UPDATE_KILL		6	/* mdadm --kill-subarray: struct amd_update_kill */
 #define AMD_UPDATE_SUBARRAY	7	/* mdadm --update-subarray: struct amd_update_subarray */
 #define AMD_UPDATE_ROLE		8	/* a spare role: struct amd_update_role */
 #define AMD_UPDATE_GROW		9	/* --grow a RAIDABLE: @major = volume, @id = LD */
 #define AMD_UPDATE_MIGRATE	10	/* --grow --size, --level=10: struct amd_update_migrate */
+#define AMD_UPDATE_FORGET	11	/* --zero-superblock of a disk out of the container: @id */
+#define AMD_UPDATE_TAKEOVER	12	/* RAID10 -> RAID0: @major = volume, @id = LD */
+#define AMD_UPDATE_RECOVER	13	/* -A --force: struct amd_update_recover */
+#define AMD_UPDATE_WITH		14	/* mdadm --replace --with: struct amd_update_with */
+#define AMD_UPDATE_APPEND	15	/* --grow --add of a Volume: struct amd_update_append */
 struct amd_update_role {
 	int type;
 	int vol;		/* the volume, or -1: the global role */
@@ -539,6 +580,14 @@ struct amd_update_role {
 	int pad;
 };
 
+struct amd_update_with {
+	int type;
+	int vol;
+	__u64 vol_id;		/* LD ID of @vol */
+	__u64 member;		/* the disk to replace */
+	__u64 spare;		/* ... and the disk to replace it with */
+};
+
 struct amd_update_disk {
 	int type;
 	int major, minor;
@@ -546,6 +595,13 @@ struct amd_update_disk {
 	__u32 features;
 	__u64 id;
 	__u64 sectors;
+};
+
+struct amd_update_recover {
+	int type;
+	int vol;
+	__u64 id;		/* LD ID of @vol */
+	__u64 slots;		/* its elements to put back in service, a bit each */
 };
 
 struct amd_update_attach {
@@ -581,6 +637,11 @@ struct amd_vol_mon {
 	int members_checked;	/* the members md runs without are recorded (amd_mark_missing) */
 	int init_done;		/* md finished the init: record that at sync_metadata */
 	int rebuilding;		/* md recovers onto a spare, element rebuild_el */
+	/* ... as the replacement of the slot's member, in service until done */
+	int replacing;
+	/* mdadm --replace --with: the disk to take for member with_member */
+	__u64 with_spare;
+	__u64 with_member;
 	int rebuild_slot;
 	int rebuild_done;	/* md finished it: record that at sync_metadata */
 	struct amd_element rebuild_el;
@@ -690,10 +751,17 @@ struct amd_super {
 	unsigned int said;	/* AMD_SAID_CONFIG: its write failed, in the kernel log */
 	int legacy_checked;	/* mdmon: start-up writes decided (amd_sync_metadata) */
 	int foreign;		/* the live packet is from a disk last online elsewhere */
+	int retyped;		/* amd_retype_pds gave PDs their type back: to write */
 	/* ... taken over (amd_take_over): that packet's generation and checksum */
 	__u64 taken_gen;
 	__u64 taken_sum;
 	int from_md;		/* the disks of a running container (amd_load_md) */
+	/*
+	 * a disk left out for one with its DeviceID (a copy) that the AMD
+	 * driver would not tell from it: that DeviceID, or 0
+	 * (amd_copy_replaces)
+	 */
+	__u64 copy_tie;
 	int attached;		/* add_to_super took a disk in, nothing to init */
 	int add_checked;	/* mdadm --add: amd_check_add passed, the disk may be initialized */
 	__u64 add_id;		/* mdadm --add: DeviceID the disk had, if it was ours */
@@ -711,12 +779,14 @@ struct amd_super {
 	struct amd_disk *cur_disk;	/* the disk add_to_super took last */
 	int new_vol;		/* the volume being created, or -1 */
 	int add_slot;		/* its member add_to_super was given last, or -1 */
+	unsigned int new_plain;	/* mirror places of its members not write-mostly */
 	struct amd_disk *layout[AMD_MAX_PD];	/* its disks, by slot */
 	int npick;		/* of them, given on the command line */
 	int fill;		/* no size asked: a Volume takes all the room of each disk */
 	int whole;		/* it is a RAIDABLE: one whole disk free of volumes */
 	unsigned int new_mdbm;	/* --bitmap=internal: its md bitmap, sectors a bit */
 	bool new_mdbm_clean;	/* ... --assume-clean: no bit set */
+	bool new_zero;		/* --write-zeroes: mdadm zeroes its members */
 };
 
 static int amd_open_new(struct supertype *c, struct active_array *a, int inst);
@@ -749,6 +819,8 @@ static struct active_array *amd_vol_array(struct supertype *st, int vol);
 static int amd_spare_count(struct amd_super *super, struct amd_vol *v);
 static void amd_apply_role(struct amd_super *super,
 			   const struct amd_update_role *u);
+static int amd_forget_pd(struct amd_super *super, __u64 id);
+static void amd_forget(struct supertype *st, struct amd_super *one, int fd);
 static int amd_label_spare(int fd, __u64 id, __u32 spare);
 static int amd_pd_index(struct amd_super *super, __u64 id);
 static int amd_disk_in_volumes(struct amd_super *super, __u64 id);
@@ -759,6 +831,20 @@ static int amd_others_overlap(struct amd_super *super, const struct amd_vol *v,
 			      __u64 id, unsigned long long start,
 			      unsigned long long len);
 static void amd_kmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static int amd_disk_serial(int fd, unsigned char *sn);
+static __u64 amd_serial_hash(const unsigned char *sn);
+static void amd_force_volumes(struct supertype *st);
+static int amd_extent_overlap(struct amd_super *super, __u64 id,
+			      unsigned long long start, unsigned long long len,
+			      unsigned long long *end);
+static unsigned long long amd_free_extent(struct amd_super *super,
+					  struct amd_disk *d,
+					  unsigned long long size);
+static struct amd_disk *amd_devt_disk(struct amd_super *super, int major,
+				      int minor);
+static int amd_ld_has_disk(const struct amd_ld *ld, __u64 id);
+static int amd_grow_volume(struct supertype *st, struct mdinfo *info,
+			   char *devname, int verbose);
 
 /*
  * Checksum used by every RAIDCore structure: xor of 64-bit words, each
@@ -852,6 +938,15 @@ static unsigned long long amd_align_capacity(unsigned long long sectors)
 	       AMD_DEFAULT_ALLOC_LBA;
 }
 
+/* the fewest sectors a disk needs for amd_align_capacity to give it @cap */
+static unsigned long long amd_capacity_disk(unsigned long long cap)
+{
+	if (cap <= AMD_DEFAULT_ALLOC_LBA)
+		return cap;
+	return ROUND_UP(cap - AMD_DEFAULT_ALLOC_LBA, 0x40000ULL) +
+	       AMD_DEFAULT_ALLOC_LBA;
+}
+
 /*
  * Where extents on the RAIDCore disk of @pd (@sectors big) may reach: its
  * PD Capacity, but not past the aligned size - an older mdadm recorded the
@@ -921,6 +1016,69 @@ static const char *amd_pd_type_name(__u32 type)
 	case AMD_DEV_RAIDCORE_DISK:	return "raid";
 	case AMD_DEV_LEGACY:		return "legacy";
 	default:			return "other";
+	}
+}
+
+/*
+ * The words of the AMD enums for --examine and --detail (rcblob 9.3.3
+ * DWARF: RC_DeviceState, RC_LogicalDeviceState, RC_TransformTypes,
+ * RC_TransformState); NULL for a value they do not have.
+ */
+static const char *amd_pd_state_name(__u32 state)
+{
+	switch (state) {
+	case AMD_DEV_STATE_ONLINE:	return "online";
+	case AMD_DEV_STATE_OFFLINE:	return "offline";
+	case 0x3002:			return "SMART error";
+	case 0x3003:			return "new";
+	case 0x3004:			return "locked";
+	default:			return NULL;
+	}
+}
+
+static const char *amd_ld_state_name(__u32 state)
+{
+	switch (state) {
+	case AMD_LD_STATE_NORMAL:	return "normal";
+	case AMD_LD_STATE_CRITICAL:	return "critical";
+	case AMD_LD_STATE_OFFLINE:	return "offline";
+	case 0x203:			return "outdated";
+	case AMD_LD_STATE_LOCKED:	return "locked";
+	default:			return NULL;
+	}
+}
+
+static const char *amd_transform_name(__u32 type)
+{
+	switch (type) {
+	case AMD_TRANSFORM_NORMAL:		return "migration";
+	case AMD_TRANSFORM_CREATE_REDUNDANCY:	return "initialization";
+	case AMD_TRANSFORM_CHECK_REDUNDANCY:	return "consistency check";
+	case 0x5357:				return "copy";
+	case AMD_TRANSFORM_RESTORE_SEGMENTS:	return "rebuild";
+	case 0x5359:				return "bitmap check";
+	case 0x535a:				return "bitmap flush";
+	case 0x535b:				return "zeroing";
+	case 0x535c:				return "secure erase";
+	case 0x535d:				return "quick sync";
+	case 0x535e:				return "tier page move";
+	default:				return NULL;
+	}
+}
+
+static const char *amd_transform_state_name(__u32 state)
+{
+	switch (state) {
+	case AMD_TRANSFORM_STARTED:	return "started";
+	case 0xa1a2:			return "paused";
+	case 0xa1a3:			return "shut down";
+	case AMD_TRANSFORM_FAILED:	return "failed";
+	case 0xa1a5:			return "stopped";
+	case AMD_TRANSFORM_COMPLETED:	return "completed";
+	case 0xa1a7:			return "not completed";
+	case 0xa1a8:			return "removed";
+	case 0xa1a9:			return "background scan";
+	default:			return NULL;
 	}
 }
 
@@ -1207,6 +1365,17 @@ static int amd_ld_raid0(const struct amd_ld *ld)
 }
 
 /*
+ * A RAID0, or a RAIDABLE: what rcadm -T -r0 makes a RAID0 of more disks
+ * (the RAIDABLE as the RAID0 of its one disk: rcraid 9.3.3-00302,
+ * dumps/2026-11-23-q26r0).
+ */
+static int amd_ld_raid0_source(const struct amd_ld *ld)
+{
+	return amd_ld_raid0(ld) ||
+	       __le32_to_cpu(ld->device_type) == AMD_LDT_RAIDABLE;
+}
+
+/*
  * A migration of LD @ld into @t that takes the data of an earlier one, at
  * AllocatedSpace + 0x800, back up to + 0x5000: another chunk for them
  * (AMD_TFLAGS_CHUNK_UP) - md reshapes it backwards.
@@ -1218,18 +1387,21 @@ static int amd_data_up(const struct amd_ld *ld, const struct amd_ld *t)
 }
 
 /*
- * RAID5 or RAID1 of two @ld getting data disks as RAID5 @t, or RAID0 as
- * RAID0, the chunk the same (amd_grow_shape checked ID and chunk), as rcadm
- * -T -r5 and -r0 record it (q8m-e2mid: RAID5 3 -> 4; q8m-e3bmid: RAID1 ->
- * RAID5 3; q8m-e1mid: RAID0 2 -> 3): each element of @ld on its disk as the
- * same element of @t, at the same extent start, its data moving from
- * +0x5000 down to +0x800 - or staying there, a migration that moved them
- * once already (q8m-e1cmid: RAID0 3 -> 4) -; the new elements on other
- * disks, their data at +0x800 too; the capacity no less.  md reshapes that,
- * moving data_offset as AMD moves the data (md runs a RAID0 as a RAID4
- * without its parity, as for its own RAID0s).  And another chunk
- * (CacheTagSize), as mdadm records it (AMD_TFLAGS_DISKS): a RAID5, with
- * more disks or not, or a RAID10 of the same shape, its data from +0x5000 -
+ * RAID5 or RAID1 of two @ld getting data disks as RAID5 @t, or RAID0 or
+ * RAIDABLE as RAID0, the chunk the same (amd_grow_shape checked ID and
+ * chunk), as rcadm -T -r5 and -r0 record it (q8m-e2mid: RAID5 3 -> 4;
+ * q8m-e3bmid: RAID1 -> RAID5 3; q8m-e1mid: RAID0 2 -> 3;
+ * dumps/2026-11-23-q26r0: RAIDABLE -> RAID0 2): each element of @ld on its
+ * disk as the same element of @t, at the same extent start, its data
+ * moving from +0x5000 down to +0x800 - or staying there, a migration that
+ * moved them once already (q8m-e1cmid: RAID0 3 -> 4) -; the new elements on
+ * other disks, their data at +0x800 too; the capacity no less.  md reshapes
+ * that, moving data_offset as AMD moves the data (md runs a RAID0 - and a
+ * RAIDABLE, taken over as the RAID0 of one - as a RAID4 without its
+ * parity, as for its own RAID0s).  And another chunk
+ * (CacheTagSize), as mdadm records it (AMD_TFLAGS_DISKS): a RAID0 or a
+ * RAID5, with more disks or not, or a RAID10 of the same shape, its data
+ * from +0x5000 -
  * or, those of an earlier migration at +0x800, on the same disks back up
  * to +0x5000 (AMD_TFLAGS_CHUNK_UP, amd_data_up).
  */
@@ -1255,6 +1427,10 @@ static int amd_disks_shape(const struct amd_ld *ld, const struct amd_ld *t)
 			    t->first_count != ld->first_count ||
 			    t->second_count != ld->second_count)
 				return 0;
+		} else if (amd_ld_raid0(ld)) {
+			/* one member alone is laid out the same with any chunk */
+			if (!amd_ld_raid0(t) || nt < n || nt < 2)
+				return 0;
 		} else if (type != AMD_LDT_RAID50 || n < 3 || nt < n ||
 			   __le32_to_cpu(t->device_type) != AMD_LDT_RAID50 ||
 			   __le32_to_cpu(t->first_count) != 1 ||
@@ -1262,7 +1438,7 @@ static int amd_disks_shape(const struct amd_ld *ld, const struct amd_ld *t)
 			return 0;
 		}
 	} else {
-		if (amd_ld_raid0(ld) != amd_ld_raid0(t) || nt <= n ||
+		if (amd_ld_raid0_source(ld) != amd_ld_raid0(t) || nt <= n ||
 		    to != AMD_MIB)
 			return 0;
 		if (!amd_ld_raid0(t) &&
@@ -1270,11 +1446,14 @@ static int amd_disks_shape(const struct amd_ld *ld, const struct amd_ld *t)
 		     __le32_to_cpu(t->first_count) != 1 ||
 		     t->first_count != ld->first_count))
 			return 0;
-		/* RAID5, RAID1 of two (1 x 2), RAID0 (N x 1) */
+		/* RAID5, RAID1 of two (1 x 2), RAID0 (N x 1), RAIDABLE */
 		if (!(type == AMD_LDT_RAID50 && n >= 3) &&
 		    !(type == AMD_LDT_RAID10N && n == 2 &&
 		      __le32_to_cpu(ld->first_count) == 1) &&
-		    !amd_ld_raid0(ld))
+		    !amd_ld_raid0_source(ld))
+			return 0;
+		/* a RAIDABLE: its data at +0x5000, no migration moved them */
+		if (type == AMD_LDT_RAIDABLE && (n != 1 || gap != AMD_SERVICE))
 			return 0;
 	}
 	for (i = 0; i < nt; i++) {
@@ -1298,9 +1477,9 @@ static int amd_disks_shape(const struct amd_ld *ld, const struct amd_ld *t)
  * capacity (q8m-e3dpost); AMD_GROW_MIRRORS - a RAID0 of N disks becoming the
  * RAID10 N x 2 of its capacity, its element i as [i][0] and [i][1] a new
  * mirror as large (q8m-e3amid); AMD_GROW_RESHAPE - more data disks, a RAID1
- * of two becoming a RAID5, or another chunk (amd_disks_shape).  0: none
- * (RAIDABLE -> RAID1 is amd_grow_link's, md runs it with the RAIDABLE's
- * shape).
+ * of two becoming a RAID5, a RAIDABLE a RAID0, or another chunk
+ * (amd_disks_shape).  0: none (RAIDABLE -> RAID1 is amd_grow_link's, md
+ * runs it with the RAIDABLE's shape).
  */
 static int amd_grow_shape(const struct amd_ld *ld, const struct amd_ld *t)
 {
@@ -1313,7 +1492,7 @@ static int amd_grow_shape(const struct amd_ld *ld, const struct amd_ld *t)
 	if (t->cache_tag_size != ld->cache_tag_size)
 		return amd_disks_shape(ld, t);
 	/* a RAID0 gets data disks as columns (First), the others as Second */
-	if (amd_ld_raid0(ld) && amd_ld_raid0(t) &&
+	if (amd_ld_raid0_source(ld) && amd_ld_raid0(t) &&
 	    t->first_count != ld->first_count)
 		return amd_disks_shape(ld, t);
 	if (t->first_count != ld->first_count)
@@ -1544,6 +1723,23 @@ static int amd_resync_transform(__u32 type)
 	       type == AMD_TRANSFORM_CHECK_REDUNDANCY;
 }
 
+/*
+ * The AMD driver was zeroing new volume @v (rcadm -C -z, CREATE_ZERO;
+ * dumps/2026-11-23-q26zero): the transform log has how far, by the same
+ * regions as an initialization (rcblob RC_InitTransformStruct @00192fd0),
+ * and zeroes are in sync.  md initializes the rest as a resync, and mdmon
+ * records it an initialization before md may write (amd_zeroing_to_init).
+ * The driver hides such a volume from the OS (Attribute 0x200), so the
+ * rest holds no data.  Not a RAID0 or a Volume: md does not resync those,
+ * nor does mdmon run them - they stay read-only, for the AMD driver would
+ * go on zeroing them, over what Linux wrote.
+ */
+static int amd_zeroing(const struct amd_vol *v)
+{
+	return __le32_to_cpu(v->ld->transform_type) == AMD_TRANSFORM_CREATE_ZERO &&
+	       v->level != 0 && v->level != LEVEL_LINEAR;
+}
+
 /* mdmon manages @v, or md runs it read-only: by its state and transform */
 static void amd_classify_state(struct amd_vol *v)
 {
@@ -1573,7 +1769,7 @@ static void amd_classify_state(struct amd_vol *v)
 	 * Not a check of a volume gone critical since: the AMD driver checks
 	 * none (rcblob RC_CheckManageCheck), nor can md resync one.
 	 */
-	v->init_pending = amd_resync_transform(type) &&
+	v->init_pending = (amd_resync_transform(type) || amd_zeroing(v)) &&
 		(type != AMD_TRANSFORM_CHECK_REDUNDANCY ||
 		 state == AMD_LD_STATE_NORMAL) &&
 		__le32_to_cpu(ld->transform_state) != AMD_TRANSFORM_COMPLETED;
@@ -1588,12 +1784,16 @@ static void amd_classify_state(struct amd_vol *v)
 	 * An initialization, a check or a rebuild left unfinished goes on
 	 * from the volume's transform log (amd_tlog_read).  Any other
 	 * transform is an AMD migration: those md can run are supported
-	 * (v->grow), with any other the volume is not assembled.
+	 * (v->grow), with any other the volume is not assembled.  The AMD
+	 * zeroing of a RAID0 or a Volume too, though its TransformState is 0
+	 * all along (the progress is in the log only; rcadm -C -z,
+	 * dumps/2026-11-23-q26zero): run read-write, what Linux wrote would be
+	 * zeroed as the AMD driver goes on.
 	 */
 	transform = type && !v->init_pending &&
 		type != AMD_TRANSFORM_RESTORE_SEGMENTS &&
 		__le32_to_cpu(ld->transform_state) != AMD_TRANSFORM_COMPLETED &&
-		ld->transform_state;
+		(ld->transform_state || type == AMD_TRANSFORM_CREATE_ZERO);
 	if (v->single || v->grow) {
 		/*
 		 * md raid1 needs mdmon for its clean/active transitions even
@@ -1604,11 +1804,17 @@ static void amd_classify_state(struct amd_vol *v)
 		 */
 		v->managed = state == AMD_LD_STATE_NORMAL && (!transform || v->grow);
 		/*
+		 * A migration goes on degraded, as the AMD driver's does: only
+		 * a dead LD stops it (rcblob RC_CheckTransformStatus @0018ec70).
 		 * Data moving onto more disks are only readable through md's
-		 * reshape: it goes on degraded, as the AMD driver's does
-		 * (rcblob RC_CheckTransformStatus @0018ec70).
+		 * reshape; a volume growing in place or getting mirrors, read-
+		 * only, would keep its migration pending for good - a member
+		 * failed, then the system went down before the end was written
+		 * (q26degrow: RAID10 --grow --size, RAID0 -> RAID10).  Not a
+		 * RAIDABLE: critical, its one member is gone.
 		 */
-		if (v->grow == AMD_GROW_RESHAPE && state == AMD_LD_STATE_CRITICAL)
+		if (v->grow && v->grow != AMD_GROW_MIRROR &&
+		    state == AMD_LD_STATE_CRITICAL)
 			v->managed = 1;
 		v->readonly = !v->managed;
 	} else if (v->level == 0 || v->level == LEVEL_LINEAR) {
@@ -2250,15 +2456,41 @@ static int amd_disk_current(struct amd_super *super,
 }
 
 /*
+ * @d has the configuration of another controller that this one took over
+ * (amd_take_over): that very packet, under its generation - a disk of the
+ * set that came after the configuration was first written here, mdadm -I
+ * per disk.  It is the set's as the others are: the AMD driver takes the
+ * configuration last online with it over a foreign one, so left so, it would
+ * have the driver go back to that packet for the whole set, the disks
+ * written here missing from it (rcraid 9.3.3-00302: a migration it started,
+ * ended here, OFFLINE - q9grow).  Known from the session that took it over,
+ * or from the ring (amd_find_taken).
+ */
+static int amd_disk_taken_over(const struct amd_super *super,
+			       const struct amd_disk *d)
+{
+	return d->foreign && !super->foreign && super->taken_gen &&
+	       d->generation == super->taken_gen &&
+	       d->committed_checksum == super->taken_sum;
+}
+
+/*
  * @d has an older configuration of the set's own history: a lower
- * generation, last online on the same controller.  Not another packet
- * under the live generation: that one was written apart from the others.
+ * generation, last online on the same controller - or the configuration
+ * of another one this one took over (amd_disk_taken_over), the packet the
+ * history here goes on from.  A disk -I brings after mdmon took it over
+ * has that one: a member of volumes without redundancy only (RAID0,
+ * Volume) would stay out of them for good else (amd_disk_serves; rcraid
+ * 9.3.3-00302, q26kill2 and q26vol: a RAID1 on the first two disks
+ * started mdmon before the others came).
+ * Not another packet under the live generation: that one was written
+ * apart from the others.
  */
 static int amd_disk_behind(struct amd_super *super, const struct amd_disk *d)
 {
 	return super->packet && d->commit_valid &&
 	       d->generation < super->generation &&
-	       d->foreign == super->foreign;
+	       (d->foreign == super->foreign || amd_disk_taken_over(super, d));
 }
 
 /*
@@ -2621,21 +2853,96 @@ static void amd_free_disk(struct amd_disk *d)
 	free(d);
 }
 
+/* md runs disk @d in a volume: an array of a container holds it */
+static int amd_md_runs_disk(const struct amd_disk *d)
+{
+	struct dirent *de;
+	char path[64];
+	int runs = 0;
+	DIR *dir;
+
+	snprintf(path, sizeof(path), "/sys/dev/block/%d:%d/holders",
+		 d->major, d->minor);
+	dir = opendir(path);
+	while (dir && !runs && (de = readdir(dir)) != NULL) {
+		struct mdinfo *sra;
+
+		if (strncmp(de->d_name, "md", 2) != 0)
+			continue;
+		sra = sysfs_read(-1, de->d_name, GET_VERSION);
+		runs = sra && is_subarray(sra->text_version);
+		sysfs_free(sra);
+	}
+	if (dir)
+		closedir(dir);
+	return runs;
+}
+
+/*
+ * Disk @d is the one its DeviceID was made for: the BIOS (RAIDCoreDxe
+ * FUN_00019904) and mdadm (amd_disk_id) give a disk the hash of its serial
+ * number, and the BIOS menu finds the disk of a PD by that hash alone
+ * (FUN_00019b58) - a copy, with another serial number, is "New" there.
+ * 0 also if the disk does not tell its serial number (a loop device).
+ */
+static int amd_disk_own_id(const struct amd_disk *d)
+{
+	int fd = amd_dev_open(d->major, d->minor, O_RDONLY);
+	unsigned char sn[20];
+	int own;
+
+	if (!is_fd_valid(fd))
+		return 0;
+	own = amd_disk_serial(fd, sn) == 0 &&
+	      amd_serial_hash(sn) == d->device_id;
+	close(fd);
+	return own;
+}
+
+/*
+ * Of @old and @disk, two disks with one DeviceID: > 0 if @disk is the
+ * disk of the set, < 0 if @old is, 0 if nothing tells.  The newer commit
+ * block first: md wrote to it since (the AMD driver too keeps the disk
+ * with the higher generation, the other gets a new DeviceID in memory:
+ * rcblob RC_ResolveConflictPhysicalDevice @00130ac0).  Of two alike (a
+ * copy made by dd, nothing written since), the one md runs in a volume:
+ * mdmon writes to it, and a load afresh - mdadm -I of the copy, or of a
+ * disk after it - is not to start another volume on the copy.  Then the
+ * disk the DeviceID was made for (amd_disk_own_id).
+ */
+static int amd_copy_cmp(const struct amd_disk *old, const struct amd_disk *disk)
+{
+	int r;
+
+	if (disk->commit_valid != old->commit_valid)
+		return disk->commit_valid - old->commit_valid;
+	if (disk->generation != old->generation)
+		return disk->generation > old->generation ? 1 : -1;
+	if (disk->packet_number != old->packet_number)
+		return disk->packet_number > old->packet_number ? 1 : -1;
+	r = amd_md_runs_disk(disk) - amd_md_runs_disk(old);
+	if (r)
+		return r;
+	return amd_disk_own_id(disk) - amd_disk_own_id(old);
+}
+
 /*
  * @disk, just read, has the DeviceID of @old: a copy of a disk, both
- * attached.  One of them is the disk of the set: the one with the newer
- * commit block (md wrote to it since), of two alike the one read first -
- * which is a matter of device names, so say which is left out.  Returns 1
- * if that is @old, now gone from @super.
+ * attached.  One of them is the disk of the set (amd_copy_cmp), of two
+ * nothing tells apart the one read first - which is a matter of device
+ * names, so say which is left out.  If the AMD driver would not tell them
+ * apart (the same generation: it takes the disk it finds first - rcraid
+ * 9.3.3-00302 took the copy on the lower port), mdmon writes the
+ * configuration again (copy_tie): the disk taken gets the newer one, and
+ * the next assembly takes it again, here and by rcraid, whatever the
+ * device names then (not by the Windows driver 9.3.3.218: it takes the
+ * disk on the lower port whatever its generation, q26win).  Returns 1 if
+ * the disk left out is @old, now gone from @super.
  */
 static int amd_copy_replaces(struct amd_super *super, struct amd_disk *old,
 			     struct amd_disk *disk)
 {
-	int newer = disk->commit_valid > old->commit_valid ||
-		    (disk->commit_valid == old->commit_valid &&
-		     (disk->generation > old->generation ||
-		      (disk->generation == old->generation &&
-		       disk->packet_number > old->packet_number)));
+	int newer = amd_copy_cmp(old, disk) > 0;
 	struct amd_disk *out = newer ? old : disk, *in = newer ? disk : old;
 	char *out_name = out->devname, *in_name = in->devname;
 	struct amd_disk **dp;
@@ -2649,6 +2956,9 @@ static int amd_copy_replaces(struct amd_super *super, struct amd_disk *old,
 	pr_err("%s is not used: it has the DeviceID of %s (%016llx) - a copy of that disk?\n",
 	       out_name ? out_name : "a disk", in_name ? in_name : "another disk",
 	       (unsigned long long)in->device_id);
+	if (in->commit_valid && out->commit_valid &&
+	    out->generation >= in->generation)
+		super->copy_tie = in->device_id;
 	if (!newer)
 		return 0;
 	for (dp = &super->disks; *dp != old; dp = &(*dp)->next)
@@ -2912,6 +3222,42 @@ static void amd_find_taken(struct amd_super *super)
 }
 
 /*
+ * The AMD driver reads the label of each disk as it starts: a disk with
+ * one is a RAIDCore disk, ONLINE, with Features (the low 16 bits) and
+ * SpareInfo from the label; one it cannot read is of no type (0) and
+ * OFFLINE (rcblob 9.3.3 RC_ReadMetaData @00138650).  So the Windows
+ * driver records a disk pulled while it runs, and once that disk is back
+ * it gets its record from the label again - from rcraid.sys 9.3.3.218 and
+ * rcraid 9.3.3-00302 alike, byte for byte as here.  Without this the disk
+ * would stay no RAID disk to us (not rebuilt onto, no volume put on it),
+ * in each configuration mdmon writes too.  ONLINE is amd_pd_states'.
+ * Returns how many PDs changed.
+ */
+static int amd_retype_pds(struct amd_super *super)
+{
+	int i, n = 0;
+
+	for (i = 0; i < super->npd; i++) {
+		struct amd_pd *pd = super->pd[i];
+		struct amd_disk *d = amd_find_disk(super,
+						   __le64_to_cpu(pd->id.id));
+		__u32 f = __le32_to_cpu(pd->features);
+
+		if (__le32_to_cpu(pd->device_type) != AMD_DEV_UNKNOWN ||
+		    !d || d->fd < 0 || d->removed)
+			continue;
+		pd->device_type = __cpu_to_le32(AMD_DEV_RAIDCORE_DISK);
+		pd->features = __cpu_to_le32((f & ~0xffffU) |
+					     (d->features & 0xffff));
+		pd->spare_info = __cpu_to_le32(d->label_spare);
+		dprintf("PD of disk %016llx: a RAIDCore disk again\n",
+			(unsigned long long)d->device_id);
+		n++;
+	}
+	return n;
+}
+
+/*
  * The disks md holds in the container @sra (GET_DEVS), each read as
  * amd_load_disk does, with descriptors, writable if they can be - mdmon
  * records state through these.  NULL if none is a RAIDCore disk.
@@ -2948,6 +3294,7 @@ static struct amd_super *amd_load_md(struct mdinfo *sra)
 			amd_ring_came(d->fd, d->device_id, d->packet_lba,
 				      d->packet_size, &d->came);
 	amd_take_back(super);
+	super->retyped = amd_retype_pds(super);
 	return super;
 }
 
@@ -3454,18 +3801,56 @@ static const char *amd_uuid_text(const int uuid[4], char *buf)
 	return fname_from_uuid(&info, buf) + 5;
 }
 
-/* md array names: printable, no '/' */
-static void amd_volume_name(const struct amd_ld *ld, char *name, size_t len)
+/*
+ * The md name of an AMD volume named @raw (at most @max bytes): the POSIX
+ * file name characters (is_name_posix_compatible) as they are, any other
+ * byte '_'.  AMD takes a space - its own example is "System Disk" [UG
+ * 4.4.2] - and rcadm 9.3.0 any other byte but a few (amd_name_ok), UTF-8
+ * too: /dev/md/<name> and the udev links (MD_DEVNAME) want neither.
+ */
+static void amd_md_name(const char *raw, size_t max, char *name, size_t len)
 {
 	size_t i, n = 0;
 
-	for (i = 0; i < sizeof(ld->name) && ld->name[i] && n + 1 < len; i++) {
-		char ch = ld->name[i];
+	for (i = 0; i < max && raw[i] && n + 1 < len; i++) {
+		char ch = raw[i];
 
 		name[n++] = (isalnum((unsigned char)ch) || ch == '-' ||
 			     ch == '.' || ch == '_') ? ch : '_';
 	}
 	name[n] = '\0';
+}
+
+static void amd_volume_name(const struct amd_ld *ld, char *name, size_t len)
+{
+	amd_md_name((const char *)ld->name, sizeof(ld->name), name, len);
+}
+
+/*
+ * The name of @ld as AMD has it - rcadm 9.3.0 shows it as it is: a control
+ * character, '"' and '\' as \xNN, UTF-8 left as it is.
+ */
+static void amd_print_name(const struct amd_ld *ld)
+{
+	size_t i;
+
+	for (i = 0; i < sizeof(ld->name) && ld->name[i]; i++) {
+		unsigned char ch = ld->name[i];
+
+		if (ch < 0x20 || ch == 0x7f || ch == '"' || ch == '\\')
+			printf("\\x%02x", ch);
+		else
+			putchar(ch);
+	}
+}
+
+/* the name of @ld is not its md name (amd_md_name) */
+static int amd_name_differs(const struct amd_ld *ld)
+{
+	char name[AMD_NAME_LEN + 1];
+
+	amd_volume_name(ld, name, sizeof(name));
+	return strncmp(name, (const char *)ld->name, sizeof(ld->name)) != 0;
 }
 
 static int amd_pd_index(struct amd_super *super, __u64 id)
@@ -3476,6 +3861,56 @@ static int amd_pd_index(struct amd_super *super, __u64 id)
 		if (__le64_to_cpu(super->pd[i]->id.id) == id)
 			return i;
 	return -1;
+}
+
+/*
+ * A volume hidden from the OS is not started, as the AMD drivers give the
+ * OS no disk of it.  Not a v->blocked: md can run it, and does once
+ * --update=no-hidden clears the bit - also in an mdmon that loaded it
+ * hidden, so it is read from the LD each time.  Not a volume the AMD
+ * driver hides while it zeroes it: it shows the volume once zeroed, and
+ * here the zeroing left unfinished goes on (amd_zeroing).
+ */
+static int amd_vol_hidden(const struct amd_vol *v)
+{
+	return (__le32_to_cpu(v->ld->attribute) & AMD_ATTR_HIDDEN) &&
+	       __le32_to_cpu(v->ld->transform_type) != AMD_TRANSFORM_CREATE_ZERO;
+}
+
+/*
+ * PreferReadElement N of a mirrored @ld: the AMD driver reads every mirror
+ * set from its element N - 1 (rcblob RC_MapMirrorRead @001547b0 - 0: by
+ * head position or in turn); RC_SetPreferElement @001666c0 takes N up to
+ * SecondCount.  0 if it reads from any.
+ */
+static __u32 amd_prefer_read(const struct amd_ld *ld, int level)
+{
+	__u32 n = __le32_to_cpu(ld->prefer_read_element);
+
+	if ((level != 1 && level != 10) ||
+	    n > __le32_to_cpu(ld->second_count))
+		return 0;
+	return n;
+}
+
+/*
+ * Is member @slot of @v write-mostly to md?  md reads a raid1 from the
+ * members that are not (Linux 6.12: raid10 reads from all alike), so the
+ * mirrors AMD does not prefer are: the volume reads in Linux from the disk
+ * it reads from under the AMD drivers - the SSD of an SSD and an HDD.  With
+ * the preferred one out of service both read from the others.
+ */
+static int amd_write_mostly(const struct amd_vol *v, int slot)
+{
+	__u32 n = amd_prefer_read(v->shape, v->level);
+
+	return n && slot % __le32_to_cpu(v->shape->second_count) != n - 1;
+}
+
+static void amd_set_write_mostly(const struct amd_vol *v, struct mdinfo *dev)
+{
+	if (amd_write_mostly(v, dev->disk.raid_disk))
+		dev->disk.state |= 1 << MD_DISK_WRITEMOSTLY;
 }
 
 static void amd_fill_volume(struct amd_super *super, int vol,
@@ -3491,7 +3926,7 @@ static void amd_fill_volume(struct amd_super *super, int vol,
 	info->array.major_version = -1;
 	info->array.minor_version = -2;
 	info->array.state = 1 << MD_SB_CLEAN;
-	if (v->blocked)
+	if (v->blocked || amd_vol_hidden(v))
 		info->array.state |= 1 << MD_SB_BLOCK_VOLUME;
 	info->component_size = v->component_size;
 	info->array.size = v->component_size / 2;
@@ -3641,6 +4076,200 @@ static int amd_take_back(struct amd_super *super)
 	return n;
 }
 
+/*
+ * The packet written to the ring on @fd before @h (prev_offset; @h is
+ * freed), its size in *size - or NULL: none, or not older than @h, the
+ * ring gone round past it.  As amd_ring_came walks it.
+ */
+static struct amd_packet_header *amd_ring_prev(int fd,
+					       struct amd_packet_header *h,
+					       __u32 *size)
+{
+	__u64 gen = __le64_to_cpu(h->generation);
+	__u32 lba = __le32_to_cpu(h->prev_offset);
+
+	free(h);
+	*size = amd_ring_packet_size(fd, lba);
+	h = *size ? amd_read_packet_at(fd, lba, *size) : NULL;
+	if (h && __le64_to_cpu(h->generation) >= gen) {
+		free(h);
+		h = NULL;
+	}
+	return h;
+}
+
+/*
+ * The newest configuration in the ring of disk @d (up to date) that has
+ * element @i of @v in service: its generation, 0 if the ring holds none
+ * (gone round past it).  Members fail one after another, the volume
+ * written without those gone first: this orders them as md's event
+ * counts do for --force (Assemble.c).
+ */
+static __u64 amd_in_service_until(const struct amd_disk *d,
+				  const struct amd_vol *v, int i)
+{
+	__u32 size = d->packet_size;
+	struct amd_packet_header *h = amd_read_packet_at(d->fd, d->packet_lba,
+							  size);
+	__u64 until = 0;
+	int step, vol;
+
+	for (step = 0; h && step < AMD_RING_END - AMD_RING_LBA; step++) {
+		struct amd_super *one = xcalloc(1, sizeof(*one));
+
+		one->packet = h;
+		one->packet_len = size;
+		amd_parse_packet(one);
+		for (vol = 0; vol < one->nvol; vol++) {
+			const struct amd_vol *o = &one->vol[vol];
+
+			if (o->ld->id.id == v->ld->id.id && i < o->nel &&
+			    o->el[i].id.id == v->el[i].id.id &&
+			    amd_slot_usable(o, i))
+				until = __le64_to_cpu(h->generation) + 1;
+		}
+		free(one);
+		if (until)
+			break;
+		h = amd_ring_prev(d->fd, h, &size);
+	}
+	free(h);
+	return until;
+}
+
+/*
+ * Element @i of @v is out of service and its disk is here, its extent
+ * nobody else's: --force may put it back (amd_force_slots).
+ */
+static struct amd_disk *amd_forceable(struct amd_super *super,
+				      const struct amd_vol *v, int i)
+{
+	const struct amd_element *el = &v->el[i];
+	struct amd_disk *d;
+
+	if (amd_slot_usable(v, i) || !el->id.id)
+		return NULL;
+	d = amd_find_disk(super, __le64_to_cpu(el->id.id));
+	if (!d || d->fd < 0 || d->removed || (d->major == 0 && d->minor == 0) ||
+	    amd_others_overlap(super, v, d->device_id,
+			       __le64_to_cpu(el->allocated.offset),
+			       __le64_to_cpu(el->allocated.size)))
+		return NULL;
+	return d;
+}
+
+/*
+ * Slot @i in @avail would bring @v nearer to running: of a mirror, if no
+ * other member of its group is there - one more would be a copy left
+ * behind, put in sync with nothing to resync it.
+ */
+static int amd_force_helps(const struct amd_vol *v, const char *avail, int i)
+{
+	int s = __le32_to_cpu(v->shape->second_count), j;
+
+	if ((v->level != 1 && v->level != 10) || s <= 0)
+		return 1;
+	for (j = i - i % s; j < i - i % s + s && j < v->nel; j++)
+		if (avail[j])
+			return 0;
+	return 1;
+}
+
+/*
+ * mdadm -A --force of volume @v that cannot run: which of its members out
+ * of service to put back, a bit each - 0 if none, or if even all of them
+ * would not do.  The AMD driver's RC_RECOVER (rcadm --manage
+ * --recover-array) takes back every member whose disk is there: rcblob
+ * RC_Recover @00166340, RC_ValidateLogicalElement(Recover, RecoverFailDrive)
+ * @0012f1e0 drops 0x10, 0x20, 0x4000 and 0x8000 of each.  Here, as md's
+ * --force, only as many as it takes, the last to leave first
+ * (amd_in_service_until): one that left before the others missed what was
+ * written meanwhile.  Not while a transform is recorded: its two LD copies
+ * would have to agree.
+ */
+static __u64 amd_force_slots(struct amd_super *super, const struct amd_vol *v)
+{
+	struct amd_disk *cur;
+	__u64 slots = 0, best_until = 0;
+	char *avail;
+	int i, best;
+
+	if (v->blocked || v->link || v->single || v->grow || v->nel > 64)
+		return 0;
+	avail = xcalloc(max(v->nel, v->raid_disks), 1);
+	for (i = 0; i < v->nel; i++) {
+		struct amd_disk *d = amd_slot_usable(v, i) ?
+			amd_volume_disk(super, v, &v->el[i]) : NULL;
+
+		avail[i] = d && (d->major || d->minor);
+	}
+	for (cur = super->disks; cur; cur = cur->next)
+		if (cur->fd >= 0 && amd_disk_current(super, cur))
+			break;
+	while (!enough(v->level, v->raid_disks, v->layout, 1, avail)) {
+		best = -1;
+		for (i = 0; i < v->nel; i++) {
+			__u64 until;
+
+			if (avail[i] || !amd_forceable(super, v, i) ||
+			    !amd_force_helps(v, avail, i))
+				continue;
+			until = cur ? amd_in_service_until(cur, v, i) : 0;
+			if (best < 0 || until > best_until) {
+				best = i;
+				best_until = until;
+			}
+		}
+		if (best < 0) {
+			slots = 0;
+			break;
+		}
+		avail[best] = 1;
+		slots |= 1ULL << best;
+	}
+	free(avail);
+	return slots;
+}
+
+/*
+ * Elements @slots of @v back in service as RC_Recover does it (see
+ * amd_force_slots): their failure flags cleared, Handle their PD's, the LD
+ * NORMAL or CRITICAL as the members make it.  Their disks get the
+ * configurations from now on (rejoin): one that left with the volume is
+ * behind, and would be kept out of the writes (amd_disk_guarded).
+ */
+static void amd_recover_slots(struct amd_super *super, struct amd_vol *v,
+			      __u64 slots)
+{
+	__u32 state = AMD_LD_STATE_NORMAL;
+	int i;
+
+	for (i = 0; i < v->nel; i++) {
+		struct amd_element *el = &v->el[i];
+		__u64 id = __le64_to_cpu(el->id.id);
+		struct amd_disk *d = amd_find_disk(super, id);
+		int p = amd_pd_index(super, id);
+
+		if (slots & (1ULL << i)) {
+			el->flags &= ~__cpu_to_le32(AMD_ELEMENT_UNUSABLE |
+						    AMD_ELEMENT_FAIL_COMMITTED);
+			if (p >= 0)
+				el->id.handle = super->pd[p]->id.handle;
+			if (d) {
+				d->rejoin = 1;
+				d->md_failed = 0;
+				d->spare_failed = 0;
+				d->write_failed = 0;
+			}
+		}
+		if (!amd_slot_usable(v, i) || !d || d->fd < 0)
+			state = AMD_LD_STATE_CRITICAL;
+	}
+	v->ld->state = __cpu_to_le32(state);
+	super->config_dirty = 1;
+	amd_reparse(super);
+}
+
 static int amd_container_enough(struct amd_super *super)
 {
 	int vol, most = -1, any = 0;
@@ -3725,8 +4354,11 @@ static void amd_getinfo_new_volume(struct supertype *st, struct mdinfo *info)
 	struct amd_super *super = st->sb;
 	struct amd_vol *v = &super->vol[super->current_vol];
 
-	/* --create: md initializes it (CREATE_REDUNDANCY) */
-	if (v->init_pending) {
+	/*
+	 * --create: md initializes it (CREATE_REDUNDANCY) - unless mdadm
+	 * zeroes it: zeroes are in sync (amd_zero_members)
+	 */
+	if (v->init_pending && !super->new_zero) {
 		info->array.state &= ~(1 << MD_SB_CLEAN);
 		info->resync_start = 0;
 	}
@@ -3742,6 +4374,7 @@ static void amd_getinfo_new_volume(struct supertype *st, struct mdinfo *info)
 		info->disk.major = d ? d->major : 0;
 		info->disk.minor = d ? d->minor : 0;
 		info->disk.state = (1 << MD_DISK_SYNC) | (1 << MD_DISK_ACTIVE);
+		amd_set_write_mostly(v, info);
 		info->data_offset = __le64_to_cpu(el->user_data.offset);
 		info->component_size = __le64_to_cpu(el->user_data.size);
 	}
@@ -3976,16 +4609,60 @@ static unsigned long long amd_transform_protect_size(const struct amd_ld *s,
 	return protect;
 }
 
-/* ... of the LD md runs @v as, from the one it starts from */
-static unsigned long long amd_protect_size(const struct amd_vol *v)
-{
-	return amd_transform_protect_size(v->ld, v->shape);
-}
-
 /* a stripe of @ld's data elements, sectors (RC_InitTransformStruct) */
 static unsigned long long amd_stripe_sectors(const struct amd_ld *ld)
 {
 	return amd_stripe_columns(ld) * (unsigned long long)amd_chunk_sectors(ld);
+}
+
+/*
+ * Where md stops and goes on with a reshape of LD @s into @t of another
+ * chunk, a RAID0 or a RAID5: at the end of stripes of both layouts as md
+ * moves them, those of the larger chunk in the new one (raid5.c raid5_run:
+ * reshape_position "on a stripe boundary"; held elsewhere, a read across
+ * the mark waits for ever, q21lock).  1 for any other migration: md runs
+ * a RAID10 its own way, and AMD's regions of the others keep to it.
+ */
+static unsigned long long amd_md_stripe(const struct amd_ld *s,
+					const struct amd_ld *t)
+{
+	unsigned long long a = amd_stripe_sectors(s), b, x, y, r;
+
+	if (s->cache_tag_size == t->cache_tag_size ||
+	    (!amd_ld_raid0(t) &&
+	     __le32_to_cpu(t->device_type) != AMD_LDT_RAID50))
+		return 1;
+	b = amd_stripe_columns(t) *
+	    (unsigned long long)max(amd_chunk_sectors(s), amd_chunk_sectors(t));
+	for (x = a, y = b; y; x = y, y = r)
+		r = x % y;
+	return a / x * b;
+}
+
+/*
+ * The region mdmon moves at a time in a transform of @s into @t: the AMD
+ * driver's (amd_transform_protect_size), in whole stripes md stops at
+ * (amd_md_stripe).  Only a RAID0 of 3, 5 or 6 columns to a larger chunk,
+ * or one onto more disks at once, gets one smaller: AMD's regions, in
+ * stripes of the old chunk, at most 0x8000, end within stripes of the new
+ * one (3 columns 64 -> 256 KiB: 0x7f80, 0x7e00 here).
+ * The AMD driver goes on with such a migration from the log's ProtectStart
+ * in regions of its own (RC_InitTransformStruct @00192fd0: MaxProtectSize)
+ * - from any, as from those it works out (rcraid 9.3.3-00302, q26chunk).
+ */
+static unsigned long long amd_move_size(const struct amd_ld *s,
+					const struct amd_ld *t)
+{
+	unsigned long long protect = amd_transform_protect_size(s, t);
+	unsigned long long m = amd_md_stripe(s, t);
+
+	return protect < m ? m : protect - protect % m;
+}
+
+/* ... of the LD md runs @v as, from the one it starts from */
+static unsigned long long amd_protect_size(const struct amd_vol *v)
+{
+	return amd_move_size(v->ld, v->shape);
 }
 
 /*
@@ -4447,7 +5124,7 @@ static void amd_tlog_fill(const struct amd_vol *v, const struct amd_ld *tl,
 		 * CurrentStripe into the unit), and the phase of the stripe
 		 * where its data are logged.
 		 */
-		unsigned int protect = amd_transform_protect_size(v->ld, tl);
+		unsigned int protect = amd_move_size(v->ld, tl);
 		unsigned int io = amd_grow_io_size(tl, protect);
 		unsigned long long start, top;
 		__u32 flags = __le32_to_cpu(amd_source_tflags(v->ld, tl));
@@ -4752,17 +5429,24 @@ static unsigned long long amd_reshape_end(const struct amd_vol *v)
 /*
  * md's reshape position of such a migration by its transform log, the
  * furthest copy (amd_tlog_pick); no log: nothing moved yet - from 0 or,
- * backwards (amd_data_up), from the end.
+ * backwards (amd_data_up), from the end.  Where md can go on from
+ * (amd_md_stripe): the AMD driver's regions of a RAID0 to another chunk
+ * may end within a stripe md moves (amd_move_size).  md copies the part of
+ * it below the mark (backwards: above) again, from where its data still
+ * are: the new layout lies 0x4800 sectors a data element off the old, more
+ * than a region and a stripe.
  */
 static unsigned long long amd_reshape_mark(struct amd_super *super,
 					   struct amd_vol *v)
 {
 	unsigned long long mark = amd_tlog_scan(super, v, v->link,
 						AMD_TRANSFORM_NORMAL, 1);
+	unsigned long long m = amd_md_stripe(v->ld, v->link);
 
-	if (!mark && amd_data_up(v->ld, v->link))
-		return amd_reshape_end(v);
-	return mark;
+	if (amd_data_up(v->ld, v->link))
+		return mark ? min((mark + m - 1) / m * m, amd_reshape_end(v)) :
+			      amd_reshape_end(v);
+	return mark - mark % m;
 }
 
 /*
@@ -5045,25 +5729,6 @@ static int amd_disk_guarded(struct amd_super *super, const struct amd_disk *d,
 }
 
 /*
- * @d has the configuration of another controller that this one took over
- * (amd_take_over): that very packet, under its generation - a disk of the
- * set that came after the configuration was first written here, mdadm -I
- * per disk.  It is the set's as the others are: the AMD driver takes the
- * configuration last online with it over a foreign one, so left so, it would
- * have the driver go back to that packet for the whole set, the disks
- * written here missing from it (rcraid 9.3.3-00302: a migration it started,
- * ended here, OFFLINE - q9grow).  Known from the session that took it over,
- * or from the ring (amd_find_taken).
- */
-static int amd_disk_taken_over(const struct amd_super *super,
-			       const struct amd_disk *d)
-{
-	return d->foreign && !super->foreign && super->taken_gen &&
-	       d->generation == super->taken_gen &&
-	       d->committed_checksum == super->taken_sum;
-}
-
-/*
  * @d is a RAID disk of the configuration that is here, with the live
  * configuration or an older one, and no volume needs what it has: a free
  * disk, a spare, a member out of service (failed, offline, or replaced) -
@@ -5290,13 +5955,33 @@ static struct mdinfo *amd_member_info(struct amd_super *super,
 	return dev;
 }
 
+/*
+ * A member of @v is out of service, or its disk is not here: md would run
+ * @v degraded (amd_volume_devs counts its members the same way).
+ */
+static int amd_member_missing(struct amd_super *super, const struct amd_vol *v)
+{
+	int i;
+
+	for (i = 0; i < v->nel; i++) {
+		struct amd_disk *d;
+
+		if (!amd_slot_usable(v, i))
+			return 1;
+		d = amd_volume_disk(super, v, &v->el[i]);
+		if (!d || (d->major == 0 && d->minor == 0))
+			return 1;
+	}
+	return 0;
+}
+
 /* Where md starts the resync of @v (array @this), if it needs one. */
 static void amd_resync_start(struct amd_super *super, struct amd_vol *v,
 			     struct mdinfo *this)
 {
 	unsigned long long done = MaxSector;
 	unsigned int first = 0;
-	int bm;
+	int bm, crash;
 
 	if (!v->managed)
 		return;
@@ -5317,8 +6002,30 @@ static void amd_resync_start(struct amd_super *super, struct amd_vol *v,
 	 * mdmon's shadow of it is dirty.
 	 */
 	bm = amd_bitmap_read(super, v, &first);
-	if (bm == 1 || (bm == 0 && amd_shadow_dirty(super, v, &first)))
+	crash = bm == 1 || (bm == 0 && amd_shadow_dirty(super, v, &first));
+	if (crash)
 		done = (unsigned long long)first * amd_bitmap_cover(v);
+	/*
+	 * A RAID5 not initialized yet (or with a check of it left
+	 * unfinished) and without a member: the AMD drivers run it
+	 * CRITICAL, readable and writable - their initialization fails
+	 * at once and is retried, the volume stays so (rcraid.sys
+	 * 9.3.3.218, rcraid 9.3.3-00302: notes/agent-q26uninit.md).  md
+	 * would not start it dirty and degraded without --force, a root
+	 * file system on it would not come up.  Its parity is whole
+	 * wherever data were written: md writes a stripe past its resync
+	 * point whole (raid5 reconstruct-write), and so does the AMD
+	 * driver past its log (what it wrote there reads back right
+	 * degraded) - only stripes nothing has written are not, and they
+	 * hold nothing.  So md starts it in sync, as after --force: the
+	 * recovery of the missing member makes those stripes whole, and
+	 * mdmon records the initialization done.  Not after a crash
+	 * (bits in the bitmap): a stripe being written then may be torn,
+	 * and md's rule for a dirty degraded RAID5 stands.
+	 */
+	if (v->init_pending && !v->grow && v->level == 5 && !crash &&
+	    amd_member_missing(super, v))
+		return;
 	if (v->init_pending) {
 		unsigned long long logged = amd_init_resume_point(super, v);
 
@@ -5368,6 +6075,7 @@ static void amd_volume_devs(struct amd_super *super, struct amd_vol *v,
 		dev = amd_member_info(super, el, d, i);
 		dev->disk.state = (1 << MD_DISK_SYNC) | (1 << MD_DISK_ACTIVE);
 		dev->recovery_start = MaxSector;
+		amd_set_write_mostly(v, dev);
 		*dtail = dev;
 		dtail = &dev->next;
 	}
@@ -5418,6 +6126,7 @@ static void amd_volume_devs(struct amd_super *super, struct amd_vol *v,
 			continue;
 		*dtail = amd_member_info(super, el, d, i);
 		(*dtail)->recovery_start = amd_resume_point(super, v);
+		amd_set_write_mostly(v, *dtail);
 		dtail = &(*dtail)->next;
 	}
 }
@@ -6088,6 +6797,12 @@ static struct mdinfo *container_content_amd(struct supertype *st,
 	 */
 	if (!super)
 		return NULL;
+	if (st->force && super->packet) {
+		amd_force_volumes(st);
+		super = st->sb;
+		if (!super)
+			return NULL;
+	}
 	for (vol = 0; vol < super->nvol; vol++) {
 		struct amd_vol *v = &super->vol[vol];
 		struct mdinfo *this;
@@ -6180,12 +6895,104 @@ static const char *amd_element_note(const struct amd_vol *v, int i)
 	return " (out of service)";
 }
 
+/*
+ * The AMD task of @ld in words, or "none (last: ...)".  TransformPercentDone
+ * only if set: mdmon, as the AMD driver, sets it once a migration is copied
+ * (amd_grow_copied); the progress is md's (--detail) and the transform
+ * log's (--examine, "Migration").
+ */
+static void amd_print_task(const struct amd_ld *ld)
+{
+	__u32 type = __le32_to_cpu(ld->transform_type);
+	__u32 last = __le32_to_cpu(ld->last_operation);
+	__u32 state = __le32_to_cpu(ld->transform_state);
+	__u32 done = __le32_to_cpu(ld->transform_percent);
+	const char *name = amd_transform_name(type ? type : last);
+	const char *sname = amd_transform_state_name(state);
+
+	if (!type && !last) {
+		printf("none\n");
+		return;
+	}
+	printf("%s%s", type ? "" : "none (last: ", name ? name : "unknown");
+	/* 0 is RC_TRANSFORM_NOT_INITIALIZE: nothing to say */
+	if (sname)
+		printf(", %s", sname);
+	else if (state)
+		printf(", state 0x%x", state);
+	if (type && done)
+		printf(", %u%% done", done * 100 / AMD_PERCENT_DONE);
+	printf("%s\n", type ? "" : ")");
+}
+
+/* the Attribute bits of a volume in words */
+static void amd_print_attribute(__u32 attr)
+{
+	static const struct {
+		__u32 bit;
+		const char *name;
+	} bits[] = {
+		{ AMD_ATTR_BITMAP, "AMD bitmap" },
+		{ AMD_ATTR_BITMAP_CHECK, "bitmap check due" },
+		{ AMD_ATTR_RAID5_RMW, "RAID5 read-modify-write" },
+		{ AMD_ATTR_HIDDEN, "hidden from the OS" },
+		{ AMD_ATTR_SCAN, "background scan" },
+	};
+	__u32 rest = attr;
+	unsigned int i;
+	int n = 0;
+
+	printf("           Attribute : 0x%x", attr);
+	for (i = 0; i < ARRAY_SIZE(bits); i++)
+		if (attr & bits[i].bit) {
+			printf("%s%s", n++ ? ", " : " (", bits[i].name);
+			rest &= ~bits[i].bit;
+		}
+	if (rest)
+		printf("%sother 0x%x", n++ ? ", " : " (", rest);
+	printf("%s\n", n ? ")" : "");
+}
+
+/*
+ * What the AMD drivers do for volume @ld and md does not: their own cache
+ * (Linux reads through its page cache) and their background scan (md
+ * checks a volume when told to: mdcheck).  @w: the width of the names.
+ */
+static void amd_print_driver(const struct amd_ld *ld, int w)
+{
+	__u32 cache = __le32_to_cpu(ld->cache);
+
+	printf("%*s : read %s, write %s\n", w, "AMD driver cache",
+	       cache & AMD_CACHE_READ ? "ahead" : "on request",
+	       cache & AMD_CACHE_WRITE_BACK ? "back" : "through");
+	printf("%*s : %s\n", w, "AMD driver scan",
+	       __le32_to_cpu(ld->attribute) & AMD_ATTR_SCAN ?
+	       "on, in the background" : "off");
+}
+
+/*
+ * TaskPriority (+0xA8) as the priority 1 to 10 of rcadm -C -p and -M -p:
+ * 1 is 0x63, k 100 - 10 k, 10 is 1 (rcraid 9.3.3-00302, q26pref) - the
+ * delay RC_GenDelay @0017ee00 puts between the steps of a task; the BIOS
+ * menu writes 0x14, priority 9.  0 if it is none of them.
+ */
+static int amd_task_priority(__u32 delay)
+{
+	int k;
+
+	for (k = 1; k <= 10; k++)
+		if (delay == (k == 1 ? 0x63u : k == 10 ? 1u : 100u - 10 * k))
+			return k;
+	return 0;
+}
+
 static void amd_print_volume(struct amd_super *super, int vol)
 {
 	struct amd_vol *v = &super->vol[vol];
 	struct amd_ld *ld = v->ld;
 	const struct amd_dev_id *sp = amd_ld_spares(ld);
 	char name[AMD_NAME_LEN + 1], nbuf[64];
+	const char *state;
 	unsigned int from;
 	int i, uuid[4];
 
@@ -6193,6 +7000,11 @@ static void amd_print_volume(struct amd_super *super, int vol)
 	amd_volume_name(ld, name, sizeof(name));
 	printf("\n[%s]:\n", name[0] ? name : "(no name)");
 	printf("            Subarray : %d\n", vol);
+	if (amd_name_differs(ld)) {
+		printf("            AMD Name : \"");
+		amd_print_name(ld);
+		printf("\"\n");
+	}
 	printf("           Volume ID : %016llx\n",
 	       (unsigned long long)__le64_to_cpu(ld->id.id));
 	printf("                UUID : %s\n", amd_uuid_text(uuid, nbuf));
@@ -6216,14 +7028,15 @@ static void amd_print_volume(struct amd_super *super, int vol)
 	printf("          Array Size : %llu sectors (%llu MiB)\n",
 	       (unsigned long long)__le64_to_cpu(ld->capacity),
 	       (unsigned long long)__le64_to_cpu(ld->capacity) / AMD_MIB);
-	printf("               State : 0x%x%s\n", __le32_to_cpu(ld->state),
-	       __le32_to_cpu(ld->state) == AMD_LD_STATE_NORMAL ? " (normal)" :
+	state = amd_ld_state_name(__le32_to_cpu(ld->state));
+	printf("               State : 0x%x%s%s%s\n", __le32_to_cpu(ld->state),
+	       state ? " (" : "", state ? state : "",
 	       __le32_to_cpu(ld->state) == AMD_LD_STATE_LOCKED ?
-	       " (locked: a member had an ATA password set, AMD driver 9.3.3.291)" : "");
-	/* the AMD driver's own cache; md has none, Linux reads through its page cache */
-	printf("    AMD driver cache : read %s, write %s\n",
-	       __le32_to_cpu(ld->cache) & AMD_CACHE_READ ? "ahead" : "on request",
-	       __le32_to_cpu(ld->cache) & AMD_CACHE_WRITE_BACK ? "back" : "through");
+	       ": a member had an ATA password set, AMD driver 9.3.3.291)" :
+	       state ? ")" : "");
+	amd_print_driver(ld, 20);
+	if (amd_vol_hidden(v))
+		printf("              Hidden : yes - not started (AMD gives the OS no disk of it)\n");
 	if (ld->transform_type || ld->last_operation)
 		printf("           Transform : 0x%x, last 0x%x, state 0x%x, %u%%\n",
 		       __le32_to_cpu(ld->transform_type),
@@ -6286,6 +7099,228 @@ static void amd_print_volume(struct amd_super *super, int vol)
 		       __le16_to_cpu(sp[i].handle),
 		       __le64_to_cpu(sp[i].id) == super->disks->device_id ?
 		       " <- this disk" : "");
+	/* the rest of AMD's fields last: scripts read the lines above by their place */
+	printf("            AMD Task : ");
+	amd_print_task(ld);
+	amd_print_attribute(__le32_to_cpu(ld->attribute));
+	/* the mirror the AMD drivers read from (amd_prefer_read) */
+	if (v->level == 1 || v->level == 10) {
+		__u32 prefer = amd_prefer_read(ld, v->level);
+
+		if (prefer)
+			printf("     AMD Prefer Read : mirror %u\n", prefer - 1);
+		else
+			printf("     AMD Prefer Read : any mirror\n");
+	}
+	/* how fast the AMD driver runs its tasks (RC_GenDelay, amd_task_priority) */
+	if (amd_task_priority(__le32_to_cpu(ld->task_priority)))
+		printf("   AMD Task Priority : %d of 10 (0x%x)\n",
+		       amd_task_priority(__le32_to_cpu(ld->task_priority)),
+		       __le32_to_cpu(ld->task_priority));
+	else
+		printf("   AMD Task Priority : 0x%x\n",
+		       __le32_to_cpu(ld->task_priority));
+}
+
+/* an element of LD @ld on disk @id overlaps [@at, @at + @len) */
+static int amd_ld_overlap(const struct amd_ld *ld, __u64 id,
+			  unsigned long long at, unsigned long long len)
+{
+	const struct amd_element *el = amd_ld_elements(ld);
+	int i;
+
+	for (i = 0; i < amd_ld_nel(ld); i++) {
+		unsigned long long o = __le64_to_cpu(el[i].allocated.offset);
+
+		if (__le64_to_cpu(el[i].id.id) == id && o < at + len &&
+		    at < o + __le64_to_cpu(el[i].allocated.size))
+			return 1;
+	}
+	return 0;
+}
+
+/* a copy of LD record @ld (parsed: amd_ld_size holds), to keep past its packet */
+static struct amd_ld *amd_ld_copy(const struct amd_ld *ld)
+{
+	struct amd_ld *copy = xmalloc(amd_ld_size(ld));
+
+	memcpy(copy, ld, amd_ld_size(ld));
+	return copy;
+}
+
+/*
+ * Why mdadm -C would not make deleted volume @v (an LD of an older packet
+ * of the ring) again where it was; NULL if it would.  AMD's way to get a
+ * deleted volume back is to create it again - the same disks, level and
+ * size - leaving the data alone ([UG] table 38 "Recreate a Deleted Array",
+ * rcadm -C --leave-existing-data): rcraid 9.3.3-00302 writes then the LD
+ * it would create, its initialization recorded done, at the first free
+ * extent of each disk, and so does mdadm -C --assume-clean (q26f2).  So
+ * each member's extent (free: amd_print_deleted) is to be the first free
+ * one on its disk of the size -C asks for - a whole number of MiB and the
+ * service area - and the disk in the configuration.
+ */
+static const char *amd_recreate_why(struct amd_super *super,
+				    const struct amd_vol *v)
+{
+	int i;
+
+	if (v->blocked || v->link)
+		return "mdadm does not run it as it was";
+	for (i = 0; i < v->nel; i++) {
+		const struct amd_element *el = &v->el[i];
+		__u64 id = __le64_to_cpu(el->id.id);
+		unsigned long long at = __le64_to_cpu(el->allocated.offset);
+		unsigned long long len = __le64_to_cpu(el->allocated.size);
+		unsigned long long data = __le64_to_cpu(el->user_data.size);
+		int p = amd_pd_index(super, id);
+		struct amd_disk d;
+
+		if (p < 0)
+			return "a member's disk has left the configuration";
+		if (__le64_to_cpu(el->user_data.offset) != at + AMD_SERVICE ||
+		    len != data + AMD_SERVICE || data % AMD_MIB ||
+		    data != __le64_to_cpu(v->el[0].user_data.size))
+			return "its members are not laid out as mdadm -C lays them out";
+		memset(&d, 0, sizeof(d));
+		d.device_id = id;
+		d.sectors = __le64_to_cpu(super->pd[p]->capacity);
+		if (amd_free_extent(super, &d, len) != at)
+			return "mdadm -C would put a member elsewhere: free space before it";
+	}
+	return NULL;
+}
+
+/* the mdadm -C options that make volume @v again (amd_recreate_why) */
+static void amd_print_recreate(const struct amd_vol *v, const char *name,
+			       const struct amd_disk *disk)
+{
+	unsigned long long mib = __le64_to_cpu(v->el[0].user_data.size) / AMD_MIB;
+	int i;
+
+	printf("            Recreate : mdadm -C /dev/md/%s -e amd", name);
+	if (v->single)
+		printf(" -l1 -n1 --force");
+	else if (v->level == LEVEL_LINEAR)
+		printf(" -l linear -n%d -z %lluM", v->nel, mib);
+	else if (v->level == 1)
+		printf(" -l1 -n%d -z %lluM", v->nel, mib);
+	else
+		printf(" -l%d -n%d -c %d -z %lluM", v->level, v->nel,
+		       v->chunk_sectors / 2, mib);
+	printf(" --assume-clean");
+	for (i = 0; i < v->nel; i++) {
+		__u64 id = __le64_to_cpu(v->el[i].id.id);
+
+		if (id == disk->device_id && disk->devname)
+			printf(" %s", disk->devname);
+		else
+			printf(" <disk %016llx>", (unsigned long long)id);
+	}
+	printf("\n                       (the disks in this order; mdadm -E of a disk shows its Device ID)\n");
+}
+
+/*
+ * Volumes the configuration no longer has that the ring of this disk still
+ * has, for --examine: the last packet each is in, and how mdadm -C makes it
+ * again over its data (amd_recreate_why).  Not one whose extents another
+ * volume has taken since, its data gone - nor an older one where a volume
+ * listed lay: deleted, made again, deleted again, the newest is the one.
+ * In a section of its own, no line in it like a volume's ("[name]:",
+ * "Member", "State"): what reads --examine for the volumes is not to
+ * find them.
+ */
+static void amd_print_deleted(struct amd_super *super)
+{
+	struct amd_disk *disk = super->disks;
+	__u32 size = disk->packet_size;
+	struct amd_packet_header *h;
+	struct amd_ld *listed[AMD_MAX_VOL];
+	__u64 seen[AMD_MAX_VOL];
+	int fd, step, nseen = 0, nlisted = 0;
+
+	fd = amd_dev_open(disk->major, disk->minor, O_RDONLY);
+	if (!is_fd_valid(fd))
+		return;
+	h = amd_read_packet_at(fd, disk->packet_lba, size);
+	for (step = 0; h && step < AMD_RING_END - AMD_RING_LBA; step++) {
+		struct amd_super *one;
+		int vol, i, j;
+
+		h = amd_ring_prev(fd, h, &size);
+		if (!h)
+			break;
+		one = xcalloc(1, sizeof(*one));
+		one->packet = h;
+		one->packet_len = size;
+		amd_parse_packet(one);
+		for (vol = 0; vol < one->nvol; vol++) {
+			const struct amd_vol *v = &one->vol[vol];
+			__u64 id = __le64_to_cpu(v->ld->id.id);
+			char name[AMD_NAME_LEN + 1];
+			const char *why;
+			unsigned long long end;
+			int taken = 0;
+
+			for (i = 0; i < super->nvol &&
+			     __le64_to_cpu(super->vol[i].ld->id.id) != id; i++)
+				;
+			for (j = 0; j < nseen && seen[j] != id; j++)
+				;
+			if (i < super->nvol || j < nseen || nseen == AMD_MAX_VOL)
+				continue;
+			seen[nseen++] = id;
+			for (i = 0; i < v->nel; i++) {
+				__u64 eid = __le64_to_cpu(v->el[i].id.id);
+				unsigned long long at, len;
+
+				at = __le64_to_cpu(v->el[i].allocated.offset);
+				len = __le64_to_cpu(v->el[i].allocated.size);
+				taken |= amd_extent_overlap(super, eid, at, len, &end);
+				for (j = 0; j < nlisted; j++)
+					taken |= amd_ld_overlap(listed[j], eid, at, len);
+			}
+			if (taken)
+				continue;
+			if (!nlisted)
+				printf("\n  Deleted volumes the configuration ring has:\n");
+			listed[nlisted++] = amd_ld_copy(v->ld);
+			amd_volume_name(v->ld, name, sizeof(name));
+			printf("  %s: %s (0x%x), %u x %u, LD %016llx, last in generation %llu\n",
+			       name[0] ? name : "(no name)",
+			       amd_ld_type_name(__le32_to_cpu(v->ld->device_type)),
+			       __le32_to_cpu(v->ld->device_type),
+			       __le32_to_cpu(v->ld->first_count),
+			       __le32_to_cpu(v->ld->second_count),
+			       (unsigned long long)id,
+			       (unsigned long long)__le64_to_cpu(h->generation) + 1);
+			for (i = 0; i < v->nel; i++)
+				printf("         Element %3d : %016llx offset %llu size %llu%s\n",
+				       i, (unsigned long long)__le64_to_cpu(v->el[i].id.id),
+				       (unsigned long long)__le64_to_cpu(v->el[i].user_data.offset),
+				       (unsigned long long)__le64_to_cpu(v->el[i].user_data.size),
+				       __le64_to_cpu(v->el[i].id.id) == disk->device_id ?
+				       " <- this disk" : "");
+			why = amd_recreate_why(super, v);
+			if (why)
+				printf("            Recreate : not with mdadm -C: %s\n", why);
+			else
+				amd_print_recreate(v, name[0] ? name : "recreated", disk);
+		}
+		free(one);
+	}
+	free(h);
+	close(fd);
+	while (nlisted > 0)
+		free(listed[--nlisted]);
+}
+
+/* a disk cache setting of the label (AMD_DF_*) */
+static const char *amd_disk_cache_word(__u32 features, __u32 on, __u32 dflt)
+{
+	if (features & dflt)
+		return "as the disk has it";
+	return features & on ? "on" : "off";
 }
 
 static void examine_super_amd(struct supertype *st, char *homehost)
@@ -6301,6 +7336,11 @@ static void examine_super_amd(struct supertype *st, char *homehost)
 	printf("      Device ID : %016llx\n",
 	       (unsigned long long)disk->device_id);
 	printf(" Container UUID : %s\n", amd_uuid_text(uuid, nbuf));
+	printf("     Disk Cache : write %s, read-ahead %s (AMD setting)\n",
+	       amd_disk_cache_word(disk->features, AMD_DF_WRITE_CACHE,
+				   AMD_DF_WRITE_DEFAULT),
+	       amd_disk_cache_word(disk->features, AMD_DF_READ_AHEAD,
+				   AMD_DF_READ_DEFAULT));
 	if (disk->mbr == AMD_MBR_SUM)
 		printf("    MBR (LBA 0) : AMD's partition, but not the checksum in the label;"
 		       " mdmon updates the label\n");
@@ -6326,13 +7366,19 @@ static void examine_super_amd(struct supertype *st, char *homehost)
 	printf("     Index         Device ID  Handle  Type    State    Size (MiB)\n");
 	for (i = 0; i < super->npd; i++) {
 		struct amd_pd *pd = super->pd[i];
+		__u32 state = __le32_to_cpu(pd->device_state);
+		const char *sname = amd_pd_state_name(state);
 
-		printf("     %5d  %016llx  %6u  %-6s  0x%04x  %11llu%s%s\n", i,
+		/* the state in words where it is not the usual online */
+		printf("     %5d  %016llx  %6u  %-6s  0x%04x  %11llu%s%s%s%s\n", i,
 		       (unsigned long long)__le64_to_cpu(pd->id.id),
 		       __le16_to_cpu(pd->id.handle),
 		       amd_pd_type_name(__le32_to_cpu(pd->device_type)),
-		       __le32_to_cpu(pd->device_state),
+		       state,
 		       (unsigned long long)__le64_to_cpu(pd->capacity) / AMD_MIB,
+		       state == AMD_DEV_STATE_ONLINE ? "" : "  ",
+		       state == AMD_DEV_STATE_ONLINE ? "" :
+		       sname ? sname : "unknown state",
 		       __le32_to_cpu(pd->spare_info) & AMD_SPARE_GLOBAL ?
 		       "  global spare" : "",
 		       __le64_to_cpu(pd->id.id) == disk->device_id ?
@@ -6344,6 +7390,7 @@ static void examine_super_amd(struct supertype *st, char *homehost)
 		       " repaired with the next configuration mdmon or mdadm writes\n", i);
 	for (i = 0; i < super->nvol; i++)
 		amd_print_volume(super, i);
+	amd_print_deleted(super);
 }
 
 static void brief_examine_super_amd(struct supertype *st, int verbose)
@@ -6403,17 +7450,42 @@ static void detail_super_amd(struct supertype *st, char *homehost,
 			     char *subarray)
 {
 	struct amd_super *super = st->sb;
+	int vol = subarray ? (int)strtoul(subarray, NULL, 10) : super->current_vol;
 	char nbuf[64];
-	int uuid[4];
+	int uuid[4], i;
 
 	amd_subarray_uuid(st, subarray, uuid);
 	printf("\n              UUID : %s\n", amd_uuid_text(uuid, nbuf));
+	if (vol >= 0 && vol < super->nvol && super->vol[vol].ld->name[0]) {
+		/* as super1 gives its set name: the volume's, as AMD has it */
+		printf("              Name : ");
+		amd_print_name(super->vol[vol].ld);
+		printf("\n");
+	}
 	if (!subarray && super->current_vol < 0) {
 		printf("     Controller SN : %012llx\n",
 		       (unsigned long long)super->serial);
 		printf("        Generation : %llu\n",
 		       (unsigned long long)super->generation);
 		printf("           Volumes : %d\n", super->nvol);
+		/* not among its member arrays: say why */
+		for (i = 0; i < super->nvol; i++)
+			if (amd_vol_hidden(&super->vol[i]))
+				printf("     Hidden volume : subarray %d, not started\n",
+				       i);
+	} else if (vol >= 0 && vol < super->nvol) {
+		/* what the AMD BIOS and driver have of the volume (-E: all of it) */
+		const struct amd_ld *ld = super->vol[vol].ld;
+		const char *state = amd_ld_state_name(__le32_to_cpu(ld->state));
+
+		printf("         AMD State : %s (0x%x)\n", state ? state : "none",
+		       __le32_to_cpu(ld->state));
+		printf("          AMD Task : ");
+		amd_print_task(ld);
+		amd_print_driver(ld, 18);
+		if (ld->spare_count)
+			printf("  Dedicated Spares : %u\n",
+			       __le32_to_cpu(ld->spare_count));
 	}
 }
 
@@ -6441,7 +7513,10 @@ static int update_super_amd(struct supertype *st, struct mdinfo *info,
 	 * As IMSM: -1 for what it does not know, and Assemble refuses the
 	 * option instead of trying to store each disk; 0 for Assemble's own
 	 * per-device check, which with --force would store the disk too.
+	 * mdadm --grow --add of a Volume asks for its new member so.
 	 */
+	if (update == UOPT_SPEC_LINEAR_GROW_NEW)
+		return amd_grow_volume(st, info, devname, verbose);
 	return update == UOPT_SPEC_ASSEMBLE ? 0 : -1;
 }
 
@@ -6474,6 +7549,9 @@ static int amd_insert_ld(struct amd_super *super, unsigned int at,
 			 const void *rec, unsigned int size);
 static int amd_packet_reserve(struct amd_super *super, unsigned int size);
 static int amd_add_new(struct supertype *st, int fd, char *devname);
+static int amd_add_here(struct supertype *st, const struct amd_update_disk *u,
+			int fd);
+static int amd_write_changed(struct amd_super *super);
 static int amd_erase(int fd);
 static int amd_in_volume(const struct amd_vol *v, __u64 id);
 static int amd_vol_has_disk(const struct amd_vol *v, __u64 id);
@@ -7274,8 +8352,10 @@ static int amd_pick_disk(struct supertype *st, char *subdev, int whole,
 /*
  * A partition table on @fd (read into @buf, a sector) other than the MBR
  * AMD writes - one 0x82 partition, the first, from 0x3F - or a GPT: a
- * Legacy disk has no RAIDCore label, its partitions tell it.  -1 if LBA 0
- * cannot be read.
+ * Legacy disk has no RAIDCore label, its partitions tell it.  A boot
+ * signature with no partitions counts too: an empty table, or the boot
+ * sector of a file system over the whole disk (NTFS, FAT, exFAT - which
+ * check_fs_magic does not know).  -1 if LBA 0 cannot be read.
  */
 static int amd_foreign_table(int fd, void *buf)
 {
@@ -7285,12 +8365,11 @@ static int amd_foreign_table(int fd, void *buf)
 	if (amd_read(fd, 0, buf, AMD_SECTOR) != 0)
 		return -1;
 	if (pt->magic == MBR_SIGNATURE_MAGIC)
-		for (k = 0; k < MBR_PARTITIONS; k++) {
+		for (k = 0, table = 1; k < MBR_PARTITIONS; k++) {
 			const struct MBR_part_record *pe = &pt->parts[k];
 
 			if (pe->part_type == 0)
 				continue;
-			table = 1;
 			/* any partition after the first makes it another table */
 			amd = k == 0 && pe->part_type == AMD_MBR_TYPE &&
 			      __le32_to_cpu(pe->first_sect_lba) == AMD_MBR_START;
@@ -7302,22 +8381,49 @@ static int amd_foreign_table(int fd, void *buf)
 }
 
 /*
+ * The metadata of another RAID array, @st guessed on @fd, has the disk as a
+ * spare: it holds no data of that array.  mdadm --monitor moves such a disk
+ * here from another array of its spare group (move_spare: --remove there,
+ * --add here), the metadata still on it.  Not a member it failed: that one
+ * has the array's data, as they were.
+ */
+static int amd_raid_spare(struct supertype *st, int fd)
+{
+	struct mdinfo info;
+	int spare;
+
+	if (st->ss->load_super(st, fd, NULL) != 0)
+		return 0;
+	memset(&info, 0, sizeof(info));
+	st->ss->getinfo_super(st, &info, NULL);
+	spare = info.disk.raid_disk < 0 &&
+		!(info.disk.state & (1 << MD_DISK_FAULTY));
+	st->ss->free_super(st);
+	return spare;
+}
+
+/*
  * mdadm --add of a disk that is not of this configuration: Initialize zeroes
  * its first and last 20 MiB.  What mdadm can tell holds data is refused
  * unless --force, as Create asks before it goes on: a file system or volume
  * it knows on the whole disk (check_ext2, check_reiser, check_fs_magic -
- * they say what they found), or a member of a volume of another AMD RAID
+ * they say what they found), the metadata of another RAID array (as
+ * check_raid sees it; on a disk with no AMD label) but for a spare of it
+ * (amd_raid_spare), or a member of a volume of another AMD RAID
  * configuration.  A volume of @super is no reason: its member comes back
- * (the AMD driver dropped the PD of a disk it ran without).
+ * (the AMD driver dropped the PD of a disk it ran without).  @undo ends
+ * the refusal: how to take the disk all the same.
  */
-static int amd_add_holds_data(struct amd_super *super, int fd, char *subdev)
+static int amd_add_holds_data(struct amd_super *super, int fd, char *subdev,
+			      const char *undo)
 {
+	struct supertype *raid = NULL;
 	struct amd_super *other;
 	int vol, foreign = 0;
 
 	if (check_ext2(fd, subdev) | check_reiser(fd, subdev) |
 	    check_fs_magic(fd, subdev)) {
-		cont_err("not adding %s: --force wipes it\n", subdev);
+		cont_err("not adding %s: %s\n", subdev, undo);
 		return 1;
 	}
 	other = amd_new_super();
@@ -7328,33 +8434,56 @@ static int amd_add_holds_data(struct amd_super *super, int fd, char *subdev)
 			foreign += amd_vol_has_disk(v, other->disks->device_id) &&
 				   !amd_ld_by_id(super, __le64_to_cpu(v->ld->id.id));
 		}
+	else
+		raid = guess_super_type(fd, guess_array);
 	amd_free(other);
 	if (foreign)
-		pr_err("%s is a member of %d volume%s of another AMD RAID configuration: not adding it (--force wipes it)\n",
-		       subdev, foreign, foreign == 1 ? "" : "s");
+		pr_err("%s is a member of %d volume%s of another AMD RAID configuration: not adding it (%s)\n",
+		       subdev, foreign, foreign == 1 ? "" : "s", undo);
+	if (raid && raid->ss != &super_amd && !amd_raid_spare(raid, fd)) {
+		pr_err("%s appears to be part of a raid array (%s metadata): not adding it (%s)\n",
+		       subdev, raid->ss->name, undo);
+		foreign = 1;
+	}
+	free(raid);
 	return foreign;
 }
 
+/* @fd is another disk than the one of DeviceID @id the container has: a copy */
+static int amd_copy_of_disk_here(struct amd_super *super, int fd, __u64 id)
+{
+	struct amd_disk *d = amd_find_disk(super, id);
+	struct stat stb;
+
+	return d && d->fd >= 0 && fstat(fd, &stb) == 0 &&
+	       ((int)major(stb.st_rdev) != d->major ||
+		(int)minor(stb.st_rdev) != d->minor);
+}
+
+/*
+ * The disk mdadm --add is taking: Manage wipes it (Kill, store_super_amd)
+ * between amd_check_add and add_to_super_amd, and that wipe is no
+ * --zero-superblock of the user's - its PD record stays (amd_forget).
+ */
+static dev_t amd_add_rdev;
+
 /*
  * mdadm --add of @subdev to the container, before Manage wipes the disk
- * (Kill) and hands it to add_to_super_amd blank.  mdmon records the disk,
- * so it must run.  A Legacy disk holds data: never - nor a disk we cannot
- * read to tell.  A disk of this configuration keeps its DeviceID (a member
- * failed on errors given back).
+ * (Kill) and hands it to add_to_super_amd blank.  A disk the configuration
+ * has as a non-RAID one: only blank, and never with a RAIDCore label (a
+ * Legacy disk holding data) - nor a disk we cannot read to tell.  A disk of
+ * this configuration keeps its DeviceID (a member failed on errors given
+ * back) - not a copy of a disk the container has.
  */
 static int amd_check_add(struct supertype *st, char *subdev)
 {
 	struct amd_super *super = st->sb;
 	struct amd_metadata *md = amd_alloc(AMD_SECTOR);
-	int fd = -1, i, rv = 0, table;
+	int fd = -1, i, rv = 0, table, relabel = 0, nonraid = 0;
+	struct stat stb;
 
 	super->add_id = 0;
 	super->add_checked = 0;
-	if (!mdmon_running(st->container_devnm)) {
-		pr_err("%s: mdmon records a new disk, and it does not run for this container: it runs while a RAID1, RAID10, RAID5 or RAIDABLE volume of it is started\n",
-		       subdev);
-		goto out;
-	}
 	fd = open(subdev, O_RDONLY);
 	table = md && is_fd_valid(fd) ? amd_foreign_table(fd, md) : -1;
 	if (table < 0) {
@@ -7370,6 +8499,17 @@ static int amd_check_add(struct supertype *st, char *subdev)
 	if (amd_read(fd, AMD_METADATA_LBA, md, AMD_SECTOR) == 0 &&
 	    __le64_to_cpu(md->ident) == AMD_RC_IDENT)
 		i = amd_pd_index(super, __le64_to_cpu(md->device_id));
+	if (i >= 0 &&
+	    amd_copy_of_disk_here(super, fd, __le64_to_cpu(md->device_id))) {
+		/*
+		 * A copy (dd) of a disk the container has: another disk, as
+		 * IMSM (which knows a disk by its serial number) takes it -
+		 * the DeviceID it carries would make two disks of one.
+		 */
+		pr_err("%s has the DeviceID of a disk of the container (%016llx): a copy of it, added as a new disk\n",
+		       subdev, (unsigned long long)__le64_to_cpu(md->device_id));
+		i = -1;
+	}
 	if (i >= 0) {
 		if (__le32_to_cpu(super->pd[i]->device_type) != AMD_DEV_RAIDCORE_DISK) {
 			pr_err("%s is a Legacy (non-RAID) disk of the AMD RAID configuration: it holds data, not adding it\n",
@@ -7380,32 +8520,53 @@ static int amd_check_add(struct supertype *st, char *subdev)
 	}
 	/*
 	 * No label, but the configuration has the disk (its DeviceID is the
-	 * hash of its serial number).  As a non-RAID one: the AMD driver for
-	 * Windows records a blank NVMe drive so, NOT_INITIALIZE with a Legacy
-	 * LD of its own (rcadm -M -id turns the PD into a RAIDCore disk and
-	 * drops that LD).  As a RAID disk: its label was wiped while its record
-	 * stayed.  Here it would get another, random, DeviceID and two records.
+	 * hash of its serial number).  As a RAID disk: its label was wiped
+	 * while its record stayed (we keep the PD of a disk that went away,
+	 * amd_pd_states).  The BIOS menu takes such a disk back as it takes any
+	 * New disk: Delete Array of the Non-RAID array it shows for it labels
+	 * it Ready with the DeviceID of that record (MSI X870E, RAIDCoreDxe
+	 * 9.3.3-00277).  So it is labelled again here with the DeviceID of its
+	 * record, as a disk that kept its label is - not given another one and
+	 * a second record.
+	 * As a non-RAID one, NOT_INITIALIZE or LEGACY with a Legacy LD of its
+	 * own: the AMD driver for Windows records every disk with no label so
+	 * at boot (rcraid.sys 9.3.3.218, q26win), one we freed too, and types
+	 * it by its LBA 0 (rcblob RC_ReadMBR, RC_CheckLegacyDevice).  Taken as
+	 * Initialize takes it (rcadm -M -id: the PD becomes a RAIDCore disk,
+	 * the Legacy LD goes; amd_add_pd), but only blank: no partition table
+	 * (above) and nothing amd_add_holds_data finds, --force or not - the
+	 * OS sees a Legacy disk through that LD, any data on it is the user's.
+	 * Unless a disk of the container carries that DeviceID: then that one
+	 * is the disk recorded.
 	 */
 	if (!super->add_id) {
 		unsigned char sn[20];
 
 		i = amd_disk_serial(fd, sn) == 0 ?
 		    amd_pd_index(super, amd_serial_hash(sn)) : -1;
-		if (i >= 0 &&
-		    __le32_to_cpu(super->pd[i]->device_type) != AMD_DEV_RAIDCORE_DISK) {
-			pr_err("%s is a non-RAID disk of the AMD RAID configuration (not initialized or Legacy): initialize it in the BIOS RAID menu or with rcadm -M -id first\n",
-			       subdev);
-			goto out;
-		}
 		if (i >= 0) {
-			pr_err("%s has no AMD label, but the AMD RAID configuration has it as a RAID disk (was its label wiped?): it would be recorded twice, not adding it\n",
-			       subdev);
-			goto out;
+			__u64 id = __le64_to_cpu(super->pd[i]->id.id);
+
+			if (amd_find_disk(super, id)) {
+				pr_err("%s has no AMD label, and the disk the AMD RAID configuration records with its serial number is in the container: not adding it\n",
+				       subdev);
+				goto out;
+			}
+			super->add_id = id;
+			relabel = 1;
+			nonraid = __le32_to_cpu(super->pd[i]->device_type) !=
+				  AMD_DEV_RAIDCORE_DISK;
 		}
 	}
-	if (!super->add_id && !st->force &&
-	    amd_add_holds_data(super, fd, subdev))
+	if (nonraid) {
+		if (amd_add_holds_data(super, fd, subdev,
+				       "a non-RAID disk of the AMD RAID configuration, wipe it first"))
+			goto out;
+	/* a wiped label may have been followed by new data */
+	} else if ((!super->add_id || relabel) && !st->force &&
+		   amd_add_holds_data(super, fd, subdev, "--force wipes it")) {
 		goto out;
+	}
 	/* a disk new to the configuration takes one more PD record */
 	if (!super->add_id && super->npd >= AMD_MAX_PD) {
 		pr_err("the AMD RAID configuration has %d device records, as many as mdadm reads: not adding %s\n",
@@ -7414,6 +8575,8 @@ static int amd_check_add(struct supertype *st, char *subdev)
 	}
 	super->add_checked = 1;
 	rv = 1;
+	if (fstat(fd, &stb) == 0)
+		amd_add_rdev = stb.st_rdev;
 out:
 	close_fd(&fd);
 	free(md);
@@ -7503,18 +8666,26 @@ static int amd_mdmon_recorded(struct supertype *st,
 	return amd_on_disks(st, recorded, arg);
 }
 
-/* amd_mdmon_recorded of --add: disk @id has a PD record */
+/*
+ * amd_mdmon_recorded of --add: disk @id has a PD record of a RAIDCore disk
+ * (a non-RAID one taken has become one)
+ */
 static int amd_has_pd(struct amd_super *super, const void *id)
 {
-	return amd_pd_index(super, *(const __u64 *)id) >= 0;
+	int i = amd_pd_index(super, *(const __u64 *)id);
+
+	return i >= 0 && __le32_to_cpu(super->pd[i]->device_type) ==
+			 AMD_DEV_RAIDCORE_DISK;
 }
 
 /*
  * mdadm --add, after Manage wiped the disk: initialize it as the BIOS
  * menu does (Initialize; a new disk also Assign Global Hot Spare: label
  * SpareInfo 0x100) and tell mdmon (ADD), which records it in
- * the configuration and rebuilds onto it.  The descriptor is ours on
- * success (Manage): closed here, as the disk must be free for the kernel.
+ * the configuration and rebuilds onto it - with no mdmon, record it here
+ * (amd_add_here): a rebuild onto it waits for its volume to start.  The
+ * descriptor is ours on success (Manage): closed here, as the disk must be
+ * free for the kernel.
  */
 static int amd_add_new(struct supertype *st, int fd, char *devname)
 {
@@ -7523,9 +8694,10 @@ static int amd_add_new(struct supertype *st, int fd, char *devname)
 	struct amd_update_disk *u;
 	unsigned long long dsize;
 	__u32 spare = AMD_SPARE_GLOBAL;
+	__u64 known = super->add_id;
+	int rv, nonraid = 0, member = 0, lowest;
 	struct amd_disk d;
 	struct stat stb;
-	int rv;
 
 	if (fd < 0 || !get_dev_size(fd, devname, &dsize) ||
 	    fstat(fd, &stb) != 0 || !S_ISBLK(stb.st_mode))
@@ -7542,23 +8714,34 @@ static int amd_add_new(struct supertype *st, int fd, char *devname)
 
 		spare = i >= 0 ? __le32_to_cpu(super->pd[i]->spare_info) &
 				 AMD_SPARE_GLOBAL : 0;
+		nonraid = i >= 0 && __le32_to_cpu(super->pd[i]->device_type) !=
+				    AMD_DEV_RAIDCORE_DISK;
 		/* in no volume any more: a global spare (amd_add_pd) */
-		if (!amd_disk_in_volumes(super, super->add_id))
+		member = amd_disk_in_volumes(super, super->add_id);
+		if (!member)
 			spare = AMD_SPARE_GLOBAL;
 	}
-	if (amd_init_disk(&d, spare, super->add_id != 0) != 0) {
+	/* the end of a disk in no volume is zeroed, as Initialize does */
+	if (amd_init_disk(&d, spare, member) != 0) {
 		pr_err("%s: cannot initialize the disk\n", name);
 		return 1;
 	}
 	u = xcalloc(1, sizeof(*u));
 	u->type = AMD_UPDATE_ADD;
 	u->id = d.device_id;
-	u->known = super->add_id != 0;
+	u->known = known != 0;
 	u->sectors = d.sectors;
 	u->features = amd_pd_features(fd, d.major, d.minor);
-	st->update_tail = &st->updates;
-	append_metadata_update(st, u, sizeof(*u));
-	rv = amd_mdmon_recorded(st, amd_has_pd, &d.device_id);
+	/* what to say: amd_add_here gives @st the configuration it wrote */
+	lowest = !known && d.device_id < super->container_id;
+	if (mdmon_running(st->container_devnm)) {
+		st->update_tail = &st->updates;
+		append_metadata_update(st, u, sizeof(*u));
+		rv = amd_mdmon_recorded(st, amd_has_pd, &d.device_id);
+	} else {
+		rv = amd_add_here(st, u, fd);
+		free(u);
+	}
 	if (rv) {
 		/* not in the configuration: no label of it on the disk either */
 		amd_erase(fd);
@@ -7567,14 +8750,21 @@ static int amd_add_new(struct supertype *st, int fd, char *devname)
 			       name);
 		return 1;
 	}
-	if (!super->add_id && d.device_id < super->container_id)
+	if (lowest)
 		amd_new_container_uuid(st, d.device_id, name);
 	if (st->verbose >= 0) {
-		if (super->add_id &&
-		    !amd_disk_in_volumes(super, super->add_id))
-			pr_err("%s: dropped from its volumes, added back as an AMD global hot spare\n",
+		if (nonraid)
+			pr_err("%s: a non-RAID disk of the AMD RAID configuration, initialized as an AMD global hot spare\n",
 			       name);
-		else if (super->add_id)
+		/*
+		 * In no volume: a Ready disk (one never in a volume, or left
+		 * so by Delete Array) or a member dropped - the configuration
+		 * does not tell which.
+		 */
+		else if (known && !member)
+			pr_err("%s: a disk of the AMD RAID configuration in no volume, added as an AMD global hot spare\n",
+			       name);
+		else if (known)
 			pr_err("%s: a former member, it will be rebuilt\n",
 			       name);
 		else
@@ -7758,6 +8948,8 @@ static int amd_disk_limit(struct supertype *st, int raiddisks, int verbose)
 	return st->force;
 }
 
+static char *amd_dev_file(char *devname);
+
 /* @subdev can be a disk of the container: a whole disk, not in use */
 static int amd_validate_disk(struct supertype *st, char *subdev,
 			     unsigned long long *freesize, int verbose)
@@ -7765,8 +8957,22 @@ static int amd_validate_disk(struct supertype *st, char *subdev,
 	struct amd_super *super = st->sb;
 	unsigned long long ldsize;
 	unsigned int sectsize;
+	char *path;
 	int fd;
 
+	/*
+	 * mdadm -I and mdadm --monitor name a spare they add major:minor
+	 * (array_try_spare, move_spare); the checks open the device file -
+	 * not with dev_open(): its O_DIRECT fails the reads of check_ext2()
+	 * and the like
+	 */
+	path = amd_dev_file(subdev);
+	if (!path) {
+		if (verbose)
+			pr_err("%s: no such disk\n", subdev);
+		return 0;
+	}
+	subdev = path;
 	/* mdadm --add to a container we read: checked before mdadm wipes it */
 	if (super && super->packet && !super->creating &&
 	    !amd_check_add(st, subdev))
@@ -8151,6 +9357,29 @@ static __u32 amd_chunk_tag(int chunk_size)
 }
 
 /*
+ * Element @el of a new member on disk @d, of PD @p: @msize sectors of user
+ * data after the service area, in the first free extent that large (rcblob
+ * RC_AllocateLogicalElementSpace: data at AllocatedSpace + 0x5000).  0 if
+ * there is none.
+ */
+static int amd_place_element(struct amd_super *super, struct amd_disk *d,
+			     int p, unsigned long long msize,
+			     struct amd_element *el)
+{
+	unsigned long long start;
+
+	start = msize ? amd_free_extent(super, d, msize + AMD_SERVICE) : 0;
+	if (!start || p < 0)
+		return 0;
+	el->id = super->pd[p]->id;
+	el->allocated.offset = __cpu_to_le64(start);
+	el->allocated.size = __cpu_to_le64(msize + AMD_SERVICE);
+	el->user_data.offset = __cpu_to_le64(start + AMD_SERVICE);
+	el->user_data.size = __cpu_to_le64(msize);
+	return 1;
+}
+
+/*
  * The @nel elements @el of a new volume of md @level, on the disks
  * autolayout picked, @member sectors of user data each; @capacity: their
  * sum (a Volume's).  0 if a disk has no room.
@@ -8164,7 +9393,7 @@ static int amd_new_elements(struct amd_super *super, int level, int nel,
 	for (i = 0; i < nel; i++) {
 		struct amd_disk *d = super->layout[i];
 		int p = amd_pd_index(super, d->device_id);
-		unsigned long long start, msize = member;
+		unsigned long long msize = member;
 
 		/*
 		 * A Volume without -z takes the largest free extent of each
@@ -8181,14 +9410,8 @@ static int amd_new_elements(struct amd_super *super, int level, int nel,
 				msize = 0;
 		}
 		/* autolayout picked distinct disks: one member each */
-		start = msize ? amd_free_extent(super, d, msize + AMD_SERVICE) : 0;
-		if (!start || p < 0)
+		if (!amd_place_element(super, d, p, msize, &el[i]))
 			return 0;
-		el[i].id = super->pd[p]->id;
-		el[i].allocated.offset = __cpu_to_le64(start);
-		el[i].allocated.size = __cpu_to_le64(msize + AMD_SERVICE);
-		el[i].user_data.offset = __cpu_to_le64(start + AMD_SERVICE);
-		el[i].user_data.size = __cpu_to_le64(msize);
 		if (level == LEVEL_LINEAR)
 			*capacity += msize;
 	}
@@ -8321,6 +9544,7 @@ static int amd_init_volume(struct amd_super *super, mdu_array_info_t *info,
 	super->new_vol = super->nvol - 1;
 	super->current_vol = super->new_vol;
 	super->add_slot = -1;
+	super->new_plain = 0;
 	return 1;
 }
 
@@ -8350,28 +9574,64 @@ static int amd_mdbm_possible(const struct amd_vol *v, enum bitmap_type btype)
 }
 
 /*
- * @name fits a volume's DevicePrivate - 1 to 31 characters and the NUL - and
- * no volume but @vol (-1: a new one) has it: two of a name are assembled as
+ * Not in a volume name: what RAIDXpert2 refuses there [UG 4.4.2], and '\',
+ * which rcadm 9.3.0 refuses too.  rcadm also refuses '-', which the User
+ * Guide allows: taken, as mdadm names have it often.  The AMD driver and
+ * the BIOS menu (RAIDCoreDxe 9.3.3-00277) take any name: rcraid
+ * 9.3.3-00302 shows "n(par)" or "n=eq,c" as it shows the others, and the
+ * menu shows no names at all (q26nc).
+ */
+#define AMD_NAME_REFUSED	"()^,|=\".[]\\"
+#define AMD_NAME_BIOS_SHOWS	17	/* [UG 4.4.2] */
+
+/*
+ * @name for a volume, as AMD would make it: 1 to 31 characters of
+ * DevicePrivate with its NUL - rcadm takes 31, its help says 30 - of
+ * printable ASCII, none of AMD_NAME_REFUSED.  And no volume but @vol (-1:
+ * a new one) has its md name (amd_md_name): two of one are assembled as
  * <name>_0 and <name>_1, whichever comes first.  IMSM refuses the same
- * (imsm_check_name).
+ * (imsm_is_name_allowed).
  */
 static int amd_name_ok(struct amd_super *super, const char *name, int vol)
 {
 	const size_t max = sizeof(((struct amd_ld *)NULL)->name) - 1;
-	size_t len = strlen(name);
-	int i;
+	char mdname[AMD_NAME_LEN + 1], other[AMD_NAME_LEN + 1];
+	size_t len = strlen(name), i;
 
 	if (len < 1 || len > max) {
 		pr_err("an AMD volume name is 1 to %zu characters\n", max);
 		return 0;
 	}
-	for (i = 0; i < super->nvol; i++)
-		if (i != vol &&
-		    strncmp((char *)super->vol[i].ld->name, name, max + 1) == 0) {
-			pr_err("subarray-%d of the container has the name %s already\n",
-			       i, name);
+	for (i = 0; i < len; i++) {
+		unsigned char ch = name[i];
+
+		if (ch < 0x20 || ch > 0x7e) {
+			pr_err("an AMD volume name is of printable ASCII characters\n");
 			return 0;
 		}
+		if (strchr(AMD_NAME_REFUSED, ch)) {
+			pr_err("AMD RAID takes none of %s in a volume name\n",
+			       AMD_NAME_REFUSED);
+			return 0;
+		}
+	}
+	amd_md_name(name, len, mdname, sizeof(mdname));
+	for (i = 0; i < (size_t)super->nvol; i++) {
+		if ((int)i == vol)
+			continue;
+		amd_volume_name(super->vol[i].ld, other, sizeof(other));
+		if (strcmp(mdname, other) == 0) {
+			pr_err("subarray-%zu of the container has the name %s already\n",
+			       i, mdname);
+			return 0;
+		}
+	}
+	if (strcmp(mdname, name) != 0)
+		pr_err("volume \"%s\" is %s for md (/dev/md/ names take no such characters)\n",
+		       name, mdname);
+	if (len > AMD_NAME_BIOS_SHOWS)
+		pr_err("the AMD BIOS shows the first %d characters of \"%s\"\n",
+		       AMD_NAME_BIOS_SHOWS, name);
 	return 1;
 }
 
@@ -8407,27 +9667,48 @@ static int init_super_amd(struct supertype *st, mdu_array_info_t *info,
 		return 0;
 	}
 	/*
-	 * --write-zeroes: Create zeroes [st->data_offset, size) of the disks
-	 * it opened and sets --assume-clean.  A member's data starts where its
-	 * element says, and with the container given Create opens no disk:
-	 * the volume would be recorded as initialized with nothing zeroed.
+	 * -x: Create gives them to the volume once it runs, as --add-spare
+	 * (subarray_spare_amd); a volume AMD keeps no dedicated spares for
+	 * is refused before anything is written.  A RAIDABLE is the RAID1
+	 * of one disk.
 	 */
-	if (s && s->write_zeroes) {
-		pr_err("--write-zeroes is not supported for an AMD RAID volume: md initializes it\n");
+	if (info->spare_disks &&
+	    ((info->level != 1 && info->level != 5 && info->level != 10) ||
+	     info->raid_disks == 1)) {
+		pr_err("AMD gives dedicated spares to RAID1, RAID5 and RAID10 volumes only\n");
+		return 0;
+	}
+	if (info->spare_disks > AMD_MAX_DEDICATED) {
+		pr_err("AMD keeps at most %d dedicated spares for a volume\n",
+		       AMD_MAX_DEDICATED);
 		return 0;
 	}
 	/* not cut short: the volume would come back under another name */
 	if (name && name[0] && !amd_name_ok(super, name, -1))
 		return 0;
-	/* the shape's size: info->size is an int of KiB, short from 2 TiB a member */
+	/*
+	 * the shape's size: info->size is an int of KiB, short from 2 TiB a
+	 * member.  --write-zeroes (which sets --assume-clean): recorded as
+	 * one to initialize until zeroed (amd_zero_members).
+	 */
 	if (!amd_init_volume(super, info, s ? s->size : (unsigned int)info->size,
-			     name, s && s->assume_clean)) {
+			     name, s && s->assume_clean && !s->write_zeroes)) {
 		pr_err("cannot lay out the new AMD RAID volume\n");
 		return 0;
 	}
 	if (s && s->btype != BitmapNone &&
 	    !amd_mdbm_possible(&super->vol[super->new_vol], s->btype))
 		return 0;
+	/*
+	 * Create zeroes [st->data_offset, size) of the disks it opened: a
+	 * member's data start where its element says, and with the container
+	 * given Create opens no disk.  mdadm zeroes the elements itself, and
+	 * Create is left nothing to do.
+	 */
+	if (s && s->write_zeroes) {
+		super->new_zero = 1;
+		s->write_zeroes = 0;
+	}
 	return 1;
 }
 
@@ -8590,6 +9871,26 @@ static int amd_insert_pd(struct amd_super *super, const struct amd_pd *rec)
 	return 0;
 }
 
+/*
+ * Cut PD record @p out of the packet: the LD section and the sections
+ * behind it move down (amd_insert_pd backwards).
+ */
+static void amd_cut_pd(struct amd_super *super, int p)
+{
+	struct amd_packet_header *h = super->packet;
+	char *pk = super->packet;
+	unsigned int size = sizeof(struct amd_pd);
+	unsigned int at = (char *)super->pd[p] - pk;
+
+	memmove(pk + at, pk + at + size, super->packet_len - at - size);
+	memset(pk + super->packet_len - size, 0, size);
+	h->pd_size = __cpu_to_le32(__le32_to_cpu(h->pd_size) - size);
+	h->ld_offset = __cpu_to_le32(__le32_to_cpu(h->ld_offset) - size);
+	amd_move_sections(h, at, -(int)size);
+	amd_trim_packet(super);
+	amd_reparse(super);
+}
+
 /* Is disk @id in an element of @v (or of its second LD copy)? */
 static int amd_vol_has_disk(const struct amd_vol *v, __u64 id)
 {
@@ -8747,6 +10048,45 @@ static void amd_give_back(struct amd_element *el, __u64 id)
 }
 
 /*
+ * Drop the Legacy LDs over disk @id, which mdadm --add has initialized:
+ * the BIOS menu records each blank disk with a PD and a Legacy LD over the
+ * whole disk at its first write (RAIDCoreDxe 9.3.3-00277, q26free), the
+ * AMD driver for Windows so at boot with a NOT_INITIALIZE PD (rcraid.sys
+ * 9.3.3.218, q26win), a disk whose label was wiped too, and the RAIDCore
+ * disk the disk is now
+ * would otherwise lie under a Legacy array - the BIOS and the AMD drivers
+ * would offer that to the OS.  As AMD's Initialize drops it (rcblob
+ * RC_InitializeDevice @00168810, the disk's Legacy LD deleted first).
+ */
+static void amd_drop_legacy_of(struct amd_super *super, __u64 id)
+{
+	struct amd_packet_header *h = super->packet;
+	unsigned int at[16], n = 0, off;
+	struct amd_ld *ld;
+
+	off = __le32_to_cpu(h->ld_offset);
+	while ((ld = amd_next_ld(super, &off)) && n < ARRAY_SIZE(at)) {
+		const struct amd_element *el = (const struct amd_element *)(ld + 1);
+
+		if (__le32_to_cpu(ld->device_type) == AMD_LDT_LEGACY &&
+		    __le32_to_cpu(ld->first_count) == 1 &&
+		    __le32_to_cpu(ld->second_count) == 1 &&
+		    __le64_to_cpu(el->id.id) == id)
+			at[n++] = (char *)ld - (char *)super->packet;
+	}
+	if (!n)
+		return;
+	/* from the end, so that the offsets before stay valid */
+	while (n-- > 0)
+		amd_cut_ld(super, at[n],
+			   amd_ld_size((struct amd_ld *)((char *)super->packet + at[n])));
+	amd_trim_packet(super);
+	amd_reparse(super);
+	amd_kmsg("Legacy record of disk %016llx dropped: it is a RAID disk now",
+		 (unsigned long long)id);
+}
+
+/*
  * ADD (monitor): a former member failed on errors becomes offline (0x30)
  * and is rebuilt in its slot (amd_find_spare); a new disk gets a PD record
  * as a global hot spare, as the BIOS menu writes one (Initialize, then
@@ -8763,6 +10103,15 @@ static void amd_add_pd(struct supertype *st, const struct amd_update_disk *u,
 	int vol, i;
 
 	if (u->known && amd_pd_index(super, u->id) >= 0) {
+		struct amd_pd *pd = super->pd[amd_pd_index(super, u->id)];
+
+		/*
+		 * A non-RAID record (NOT_INITIALIZE or LEGACY, amd_check_add)
+		 * is a RAIDCore disk now, as Initialize makes it (rcadm -M -id;
+		 * a disk with a label is one to the AMD driver, rcblob
+		 * RC_ReadMetaData); its Legacy LD goes below.
+		 */
+		pd->device_type = __cpu_to_le32(AMD_DEV_RAIDCORE_DISK);
 		/*
 		 * Its volumes dropped it (the AMD driver, back after running
 		 * without it, zeroes its elements; rcraid.sys 9.3.3.218):
@@ -8770,8 +10119,6 @@ static void amd_add_pd(struct supertype *st, const struct amd_update_disk *u,
 		 * spare - rebuilt onto.
 		 */
 		if (!amd_disk_in_volumes(super, u->id)) {
-			struct amd_pd *pd = super->pd[amd_pd_index(super, u->id)];
-
 			pd->spare_info |= __cpu_to_le32(AMD_SPARE_GLOBAL);
 			dprintf("disk %016llx: in no volume, a global spare\n",
 				(unsigned long long)u->id);
@@ -8810,6 +10157,7 @@ static void amd_add_pd(struct supertype *st, const struct amd_update_disk *u,
 	} else {
 		return;
 	}
+	amd_drop_legacy_of(super, u->id);
 	/* the disk's record waits for it (amd_attach_disk), no configuration on it */
 	d = amd_find_disk(super, u->id);
 	if (!d) {
@@ -8824,6 +10172,84 @@ static void amd_add_pd(struct supertype *st, const struct amd_update_disk *u,
 	super->config_dirty = 1;
 	for (a = st->arrays; a; a = a->next)
 		a->check_degraded = 1;
+}
+
+/*
+ * The write cache of disk @major:@minor as its label has it, off or on
+ * (AMD_DF_*), as the AMD driver sets it each time it starts (rcraid
+ * 9.3.3-00302): off, the disk would lose what it holds with the power.
+ * Through sd, cache_type "write through" or "write back" (MODE SELECT,
+ * SET FEATURES for ATA): sd then sends the flushes the cache needs, and
+ * only those.  A cache as the disk has it (a new label) is left alone, as
+ * the AMD driver leaves it; so are read-ahead, which the kernel has no
+ * setting for (hdparm -A), NVMe, which has no scsi_disk and which AMD
+ * lets nobody set, and a disk sd says has no cache ("none").  managemon:
+ * sd waits for the disk.
+ */
+static void amd_disk_cache_set(int major, int minor, __u32 features)
+{
+	int on = (features & AMD_DF_WRITE_CACHE) != 0;
+	const char *want = on ? "write back" : "write through";
+	/* now the other way: "write back" may go on ", no read (daft)" */
+	const char *other = on ? "write through" : "write back";
+	char path[PATH_MAX], buf[32], *kname;
+	struct dirent *de;
+	DIR *dir;
+	int fd;
+
+	if (features & AMD_DF_WRITE_DEFAULT)
+		return;
+	snprintf(path, sizeof(path), "/sys/dev/block/%d:%d/device/scsi_disk",
+		 major, minor);
+	dir = opendir(path);
+	if (!dir)
+		return;
+	while ((de = readdir(dir)) && de->d_name[0] == '.')
+		;
+	if (de)
+		snprintf(path + strlen(path), sizeof(path) - strlen(path),
+			 "/%s/cache_type", de->d_name);
+	closedir(dir);
+	if (!de || load_sys(path, buf, sizeof(buf)) != 0 ||
+	    strncmp(buf, other, strlen(other)) != 0)
+		return;
+	kname = devid2kname(makedev(major, minor));
+	fd = open(path, O_WRONLY);
+	if (fd >= 0 && write_attr(want, fd) == MDADM_STATUS_SUCCESS)
+		amd_kmsg("write cache of %s %s, as AMD RAID has it for the disk",
+			 kname ? kname : "a disk", on ? "on" : "off");
+	else
+		amd_kmsg("cannot turn %s the write cache of %s, which AMD RAID has %s",
+			 on ? "on" : "off", kname ? kname : "a disk",
+			 on ? "on" : "off");
+	close_fd(&fd);
+}
+
+struct amd_cache_disk {
+	int major, minor;
+	__u32 features;
+};
+
+/*
+ * The disks of the container (open, with their label) whose label sets
+ * the write cache, into @out (at most @max): for amd_disk_cache_set() with
+ * the lock released.
+ */
+static int amd_cache_disks(struct amd_super *super, struct amd_cache_disk *out,
+			   int max)
+{
+	struct amd_disk *d;
+	int n = 0;
+
+	for (d = super->disks; d && n < max; d = d->next) {
+		if (d->fd < 0 || (d->features & AMD_DF_WRITE_DEFAULT))
+			continue;
+		out[n].major = d->major;
+		out[n].minor = d->minor;
+		out[n].features = d->features;
+		n++;
+	}
+	return n;
 }
 
 /*
@@ -8867,6 +10293,9 @@ static int amd_attach_disk(struct supertype *st, int fd, char *devname)
 		u->features = __le32_to_cpu(md->features);
 		u->spare_info = __le32_to_cpu(md->spare_info);
 		u->mbr = amd_read_mbr_state(fd, md);
+		/* a disk the monitor refuses too: its label is AMD's setting */
+		if (amd_label_valid(md))
+			amd_disk_cache_set(u->major, u->minor, u->features);
 	}
 	if (c && amd_read(fd, AMD_COMMIT_LBA, c, AMD_SECTOR) == 0 &&
 	    amd_check_commit(c)) {
@@ -8895,6 +10324,29 @@ static int amd_attach_disk(struct supertype *st, int fd, char *devname)
 }
 
 /*
+ * Disk @d, which mdadm --add initialized (a label, no configuration of
+ * its own: amd_init_disk), has "seen" the current packet, as the disks of
+ * mdadm -C (amd_build_packet): it gets the next configuration as one that
+ * is up to date.
+ */
+static void amd_fresh_seen(struct amd_super *super, struct amd_disk *d)
+{
+	struct amd_packet_header *h = super->packet;
+
+	d->commit_valid = 1;
+	d->generation = super->generation;
+	d->committed_checksum = __le64_to_cpu(h->checksum);
+	d->packet_lba = 0;
+	d->packet_size = 0;
+	d->packet_number = 0;
+	d->features = AMD_FEATURES;
+	d->md_failed = 0;
+	d->spare_failed = 0;
+	d->last_online = super->serial;
+	d->foreign = super->foreign;
+}
+
+/*
  * ATTACH (monitor): a disk of this configuration that has seen no newer
  * one is taken in and gets the following configurations too; one mdadm
  * --add initialized (its record waits, fresh: amd_add_pd) has "seen" the
@@ -8920,18 +10372,21 @@ static void amd_attach_update(struct supertype *st,
 			     !amd_disk_in_volumes(super, u->id)))
 		goto refuse;
 	d = amd_find_disk(super, u->id);
+	if (d && d->fd >= 0 && (d->major != u->major || d->minor != u->minor)) {
+		/*
+		 * A copy of a disk in service (dd): left out, as at assembly
+		 * (amd_copy_replaces) - and, should the AMD driver not tell
+		 * the two apart, the configuration is written again.
+		 */
+		amd_kmsg("disk %d:%d is not used: it has the DeviceID of %d:%d (%016llx) - a copy of that disk?",
+			 u->major, u->minor, d->major, d->minor,
+			 (unsigned long long)u->id);
+		if (u->commit_valid && u->generation >= d->generation)
+			super->copy_tie = u->id;
+		goto refuse;
+	}
 	if (d && d->fresh && d->fd < 0) {
-		d->commit_valid = 1;
-		d->generation = super->generation;
-		d->committed_checksum = __le64_to_cpu(h->checksum);
-		d->packet_lba = 0;
-		d->packet_size = 0;
-		d->packet_number = 0;
-		d->features = AMD_FEATURES;
-		d->md_failed = 0;
-		d->spare_failed = 0;
-		d->last_online = super->serial;
-		d->foreign = super->foreign;
+		amd_fresh_seen(super, d);
 		super->config_dirty = 1;
 	} else if (u->commit_valid && u->generation <= super->generation &&
 		   (!d || d->fd < 0)) {
@@ -8986,6 +10441,7 @@ static void amd_attach_update(struct supertype *st,
 		(unsigned long long)u->id, u->major, u->minor);
 	/* the last of the members a volume left with (amd_load_md does the same) */
 	amd_take_back(super);
+	super->retyped |= amd_retype_pds(super);
 	/* it may be the spare, or the target of a rebuild, a volume waits for */
 	for (a = st->arrays; a; a = a->next)
 		a->check_degraded = 1;
@@ -8996,6 +10452,105 @@ refuse:
 		u->major, u->minor);
 	close(u->fd);
 	free(rec);
+}
+
+/*
+ * mdadm --add with no mdmon for the container - no volume of it runs that
+ * mdmon keeps: only RAID0 or Volume, or none started.  This process
+ * records disk @u->id, initialized on @fd, as it drops spare roles
+ * (amd_apply_here): the ADD the monitor applies (amd_add_pd), then
+ * the disk taken in as ATTACH takes one mdadm --add initialized, so that
+ * it gets this configuration too.  To the configuration read afresh, under
+ * the exclusive open of the container that Manage holds
+ * (manage_add_external; Create, Kill and Update_subarray write under it
+ * too).  It replaces @st's: the sync_metadata Manage calls next with no
+ * mdmon would otherwise have the configuration from before the disk.  0,
+ * or -1 if the disk was not recorded (said here).
+ */
+static int amd_add_here(struct supertype *st, const struct amd_update_disk *u,
+			int fd)
+{
+	struct supertype *tst = dup_super(st);
+	void *space = xcalloc(1, sizeof(struct amd_disk));
+	struct amd_super *super;
+	struct amd_disk *d;
+	struct stat stb;
+	int cfd, rv = -1;
+
+	cfd = open_dev(st->container_devnm);
+	if (!is_fd_valid(cfd) || tst->ss->load_container(tst, cfd, NULL) != 0 ||
+	    fstat(fd, &stb) != 0) {
+		pr_err("cannot load the AMD RAID configuration\n");
+		goto out;
+	}
+	super = tst->sb;
+	d = NULL;
+	if (amd_packet_reserve(super, sizeof(struct amd_pd)) == 0) {
+		amd_reparse(super);
+		amd_add_pd(tst, u, &space);
+		d = amd_find_disk(super, u->id);
+	}
+	/* the check before the wipe (amd_check_add) was on the one loaded first */
+	if (!d || !d->fresh || d->fd >= 0) {
+		pr_err("cannot record the disk in the AMD RAID configuration (it changed meanwhile?)\n");
+		goto out;
+	}
+	amd_fresh_seen(super, d);
+	d->fd = dup(fd);
+	d->major = major(stb.st_rdev);
+	d->minor = minor(stb.st_rdev);
+	d->sectors = u->sectors;
+	d->removed = 0;
+	super->legacy_checked = 1;
+	amd_repair_legacy(super, 1);	/* as -C does: see amd_repair_legacy */
+	/* a disk that takes it with no descriptor (dup failed): written to none */
+	if (amd_write_changed(super) != 0)
+		goto out;
+	tst->sb = st->sb;
+	st->sb = super;
+	rv = 0;
+out:
+	close_fd(&cfd);
+	tst->ss->free_super(tst);
+	free(tst);
+	free(space);
+	return rv;
+}
+
+/*
+ * mdadm --create --write-mostly: member @slot of new volume @v is to be
+ * write-mostly (@wm) or not.  What AMD records is one preferred mirror of
+ * every pair (PreferReadElement, amd_write_mostly): write-mostly are the
+ * second members of all pairs, or the first ones (the volumes mdadm creates
+ * have two mirrors).  Recorded as the members come, in both copies of the
+ * LD; the first member that does not fit is refused.  The AMD driver too
+ * takes the field as it creates a volume (rcblob RC_CreateRaidArray).
+ */
+static int amd_new_write_mostly(struct amd_super *super, struct amd_vol *v,
+				int slot, int wm)
+{
+	__u32 n = __le32_to_cpu(v->ld->prefer_read_element);
+	int pos = slot % 2;
+
+	if (!wm && !n) {
+		super->new_plain |= 1 << pos;
+		return 0;
+	}
+	if ((v->level != 1 && v->level != 10) ||
+	    __le32_to_cpu(v->ld->second_count) != 2) {
+		pr_err("--write-mostly: only members of an AMD RAID1 or RAID10 can be (AMD reads them from one mirror of each pair)\n");
+		return 1;
+	}
+	if (!n)
+		n = (pos ^ 1) + 1;	/* the first write-mostly member */
+	if (wm == (pos == (int)n - 1) || (super->new_plain & ~(1 << (n - 1)))) {
+		pr_err("--write-mostly: AMD reads every mirror pair of a volume from the same member of it: give it to the second member of each pair, or to the first of each\n");
+		return 1;
+	}
+	v->ld->prefer_read_element = __cpu_to_le32(n);
+	if (v->link)
+		v->link->prefer_read_element = __cpu_to_le32(n);
+	return 0;
 }
 
 static int add_to_super_amd(struct supertype *st, mdu_disk_info_t *dinfo,
@@ -9025,6 +10580,7 @@ static int add_to_super_amd(struct supertype *st, mdu_disk_info_t *dinfo,
 	if (super && super->new_vol >= 0) {
 		/* a member of the volume being created: laid out already */
 		struct amd_vol *v = &super->vol[super->new_vol];
+		int wm = (dinfo->state & (1 << MD_DISK_WRITEMOSTLY)) != 0;
 
 		if (dinfo->raid_disk < 0 || dinfo->raid_disk >= v->nel) {
 			pr_err("a new AMD RAID volume takes no spares: add them to the container (global hot spares) or to the volume with --add-spare (dedicated ones)\n");
@@ -9044,6 +10600,8 @@ static int add_to_super_amd(struct supertype *st, mdu_disk_info_t *dinfo,
 				return 1;
 			}
 		}
+		if (amd_new_write_mostly(super, v, dinfo->raid_disk, wm))
+			return 1;
 		super->add_slot = dinfo->raid_disk;
 		return 0;
 	}
@@ -9143,6 +10701,20 @@ static char *amd_other_raidcore_disk(struct amd_super *super)
 	return found;
 }
 
+/* ... of new element @el (amd_clear_service) */
+static int amd_clear_element(struct amd_super *super,
+			     const struct amd_element *el, const void *zero)
+{
+	struct amd_disk *d = amd_find_disk(super, __le64_to_cpu(el->id.id));
+
+	if (!d || d->fd < 0 ||
+	    pwrite(d->fd, zero, AMD_SERVICE_BYTES,
+		   (off_t)__le64_to_cpu(el->allocated.offset) * AMD_SECTOR) !=
+	    AMD_SERVICE_BYTES || fsync(d->fd) != 0)
+		return -1;
+	return 0;
+}
+
 /*
  * The service area of the elements of new volume @ld: no stale log, scan
  * or bitmap.  Before the configuration has the volume: a crash in between
@@ -9156,16 +10728,9 @@ static int amd_clear_service(struct amd_super *super, const struct amd_ld *ld,
 	unsigned int i, n = __le32_to_cpu(ld->first_count) *
 			    __le32_to_cpu(ld->second_count);
 
-	for (i = 0; i < n; i++) {
-		struct amd_disk *d = amd_find_disk(super,
-					__le64_to_cpu(el[i].id.id));
-
-		if (!d || d->fd < 0 ||
-		    pwrite(d->fd, zero, AMD_SERVICE_BYTES,
-			   (off_t)__le64_to_cpu(el[i].allocated.offset) *
-			   AMD_SECTOR) != AMD_SERVICE_BYTES || fsync(d->fd) != 0)
+	for (i = 0; i < n; i++)
+		if (amd_clear_element(super, &el[i], zero) != 0)
 			return -1;
-	}
 	return 0;
 }
 
@@ -9332,6 +10897,51 @@ static void amd_stop_new_array(struct amd_super *super, int vol)
 }
 
 /*
+ * --write-zeroes: zero the user data of each member of new volume @v, all at
+ * once, as Create zeroes the disks of a native array (Ctrl-C stops it) - as
+ * rcadm -C -z has the AMD driver zero a new volume (CREATE_ZERO).  It is in
+ * the configuration already, as a volume to initialize (CREATE_REDUNDANCY,
+ * as the BIOS menu creates one): zeroed before it is recorded, its extent
+ * could be that of a rebuild mdmon began meanwhile onto a global spare
+ * (amd_create_update would not record the volume), and cut short it is
+ * left one md and the AMD drivers initialize.  Zeroed, md runs it in sync
+ * (amd_getinfo_new_volume), and mdmon records the initialization done.
+ */
+static int amd_zero_members(struct amd_super *super, const struct amd_vol *v)
+{
+	int pids[AMD_MAX_PD] = { 0 };
+	sigset_t set, old;
+	int i, rv = 0;
+
+	pr_info("zeroing the new volume: a disk that cannot zero by itself (an HDD) has every sector written, which takes long\n");
+	/* the children inherit them blocked, and unblock SIGINT */
+	sigemptyset(&set);
+	sigaddset(&set, SIGINT);
+	sigaddset(&set, SIGCHLD);
+	sigprocmask(SIG_BLOCK, &set, &old);
+	for (i = 0; i < v->nel && i < AMD_MAX_PD && rv == 0; i++) {
+		const struct amd_element *el = &v->el[i];
+		struct amd_disk *d = amd_find_disk(super, __le64_to_cpu(el->id.id));
+
+		if (!d || d->fd < 0) {
+			rv = 1;
+			break;
+		}
+		pids[i] = zero_range_fork(d->fd, amd_disk_name(d),
+				__le64_to_cpu(el->user_data.offset) * AMD_SECTOR,
+				__le64_to_cpu(el->user_data.size) * AMD_SECTOR);
+		if (pids[i] <= 0) {
+			pids[i] = 0;
+			rv = 1;
+		}
+	}
+	if (wait_for_zero_forks(pids, AMD_MAX_PD) != 0)
+		rv = 1;
+	sigprocmask(SIG_SETMASK, &old, NULL);
+	return rv;
+}
+
+/*
  * Create maps the new container right after init_super, before any disk:
  * with no DeviceID yet its UUID is that of container_id 0.  Now that the
  * lowest one is known, put the real UUID in the map (as -A would).
@@ -9422,10 +11032,18 @@ static int write_init_super_amd(struct supertype *st)
 			amd_stop_new_array(super, super->new_vol);
 		/*
 		 * The volume is in the configuration: what follows does not
-		 * undo it - a volume left without its md array would be.
+		 * undo it - a volume left without its md array would be.  Only
+		 * zeroing cut short stops the --create: the volume stays one
+		 * to initialize.
 		 */
 		if (rv == 0)
 			amd_label_members(super, v);
+		if (rv == 0 && super->new_zero && amd_zero_members(super, v) != 0) {
+			pr_err("subarray-%d stays in the AMD RAID configuration: md initializes it as it is assembled (a RAID0 or a Volume is zeroed only so far); --kill-subarray=%d deletes it\n",
+			       super->new_vol, super->new_vol);
+			amd_stop_new_array(super, super->new_vol);
+			rv = 1;
+		}
 		/*
 		 * All bits set: md initializes it all (none: --assume-clean).
 		 * Without it set_bitmap still tries, at the default chunk.
@@ -9435,6 +11053,7 @@ static int write_init_super_amd(struct supertype *st)
 				  super->new_mdbm_clean ? 0 : 0xff) != 0)
 			pr_err("cannot write the md bitmap of the new volume\n");
 		super->new_mdbm = 0;
+		super->new_zero = 0;
 		super->new_vol = -1;
 		super->add_slot = -1;
 		super->npick = 0;
@@ -9493,11 +11112,36 @@ out:
 	return rv;
 }
 
+/*
+ * Wipe the label of disk @fd, and drop its record from the configuration
+ * of its set (amd_forget): mdadm --zero-superblock.  The label is read
+ * again first: once it is wiped, the configuration of the disk's set can
+ * drop its record.  Not before: a disk whose label stayed while its record
+ * went would look like one of another set, with the volumes its own stale
+ * packet lists.
+ */
+static int amd_zero_disk(struct supertype *st, int fd)
+{
+	struct amd_super *one = amd_new_super();
+	int rv;
+
+	if (amd_load_disk(one, fd, NULL, 0) != 0 || !one->disks) {
+		amd_free(one);
+		one = NULL;
+	}
+	rv = amd_erase(fd);
+	if (rv == 0 && one)
+		amd_forget(st, one, fd);
+	if (one)
+		amd_free(one);
+	return rv;
+}
+
 static int store_super_amd(struct supertype *st, int fd)
 {
 	/* Kill() frees the loaded metadata before asking us to store it */
 	if (st->sb == NULL)
-		return amd_erase(fd);
+		return amd_zero_disk(st, fd);
 	pr_err("storing AMD metadata on a single disk is not supported (volumes take --update-subarray)\n");
 	return 1;
 }
@@ -9537,21 +11181,29 @@ static struct amd_vol *amd_active_vol(struct active_array *a)
  * A message that must not get lost: once mdmon runs, its stderr is
  * /dev/null (manage_fork_fds), so the message goes to the kernel log too.
  * The "amd: " prefix tells it from the messages of other metadata there.
+ * One buffer, the kernel log line, holds the message for stderr too: the
+ * monitor says things here, and its thread may have a small stack
+ * (clone_monitor asks for 4 KiB: musl gives about 7, glibc its default).
  */
 static void amd_kmsg(const char *fmt, ...)
 {
-	char msg[256], line[300];
+	char line[300];
 	va_list ap;
-	int fd, n;
+	int fd, head, n;
 
+	head = snprintf(line, sizeof(line), "<5>%s: amd: ", Name);
 	va_start(ap, fmt);
-	vsnprintf(msg, sizeof(msg), fmt, ap);
+	n = vsnprintf(line + head, sizeof(line) - head - 1, fmt, ap);
 	va_end(ap);
-	pr_err("amd: %s\n", msg);
+	if (n < 0)
+		return;
+	/* cut to what fits, with room left for the newline */
+	n = head + min(n, (int)sizeof(line) - head - 2);
+	pr_err("amd: %s\n", line + head);
+	line[n++] = '\n';
 	fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
 	if (fd < 0)
 		return;
-	n = snprintf(line, sizeof(line), "<5>%s: amd: %s\n", Name, msg);
 	if (write(fd, line, n) != n)
 		dprintf("/dev/kmsg: %s\n", strerror(errno));
 	close(fd);
@@ -9844,6 +11496,30 @@ static unsigned int amd_mdbm_running(struct active_array *a,
 	return chunk / AMD_SECTOR;
 }
 
+/* how many devices md has in @slot of @a: two while it replaces a member */
+static int amd_slot_devs(const struct active_array *a, int slot)
+{
+	const struct mdinfo *dev;
+	int n = 0;
+
+	for (dev = a->info.devs; dev; dev = dev->next)
+		n += dev->disk.raid_disk == slot;
+	return n;
+}
+
+/* the md device of @a on disk @id, or NULL */
+static struct mdinfo *amd_disk_dev(struct amd_super *super,
+				   const struct active_array *a, __u64 id)
+{
+	struct amd_disk *d = amd_find_disk(super, id);
+	struct mdinfo *dev;
+
+	for (dev = a->info.devs; d && dev; dev = dev->next)
+		if (dev->disk.major == d->major && dev->disk.minor == d->minor)
+			return dev;
+	return NULL;
+}
+
 /*
  * The target of the transform recorded for @v (amd_rebuild_slot) is not in
  * md: the volume was started without its disk (-I waits for it, -R and
@@ -9942,6 +11618,9 @@ static int amd_open_new(struct supertype *c, struct active_array *a, int inst)
 		v->mon.tlog_dirty = 0;
 		dprintf("array %d rebuilds member %d\n", inst, slot);
 	}
+	/* the member beside the target: a replacement (mdmon --takeover) */
+	v->mon.replacing = v->mon.rebuilding &&
+			   amd_slot_devs(a, v->mon.rebuild_slot) > 1;
 	return 0;
 }
 
@@ -10103,6 +11782,38 @@ static void amd_note_checkpoints(struct active_array *a, struct amd_vol *v)
 	}
 }
 
+/*
+ * md runs @v, which the AMD driver was zeroing (amd_zeroing): record it as
+ * an initialization, as the BIOS menu and mdadm -C create one, before md
+ * may write - with CREATE_ZERO the AMD driver would go on zeroing it, over
+ * what Linux wrote - and no more hidden, as the driver shows it once
+ * zeroed.  The log goes at once, from where md resyncs (as far as the
+ * zeroing got): the driver's has the other type now.
+ */
+static void amd_zeroing_to_init(struct active_array *a, struct amd_vol *v)
+{
+	struct amd_super *super = a->container->sb;
+	struct amd_ld *ld[] = { v->ld, v->link };
+	unsigned int i;
+
+	if (!v->init_pending ||
+	    __le32_to_cpu(v->ld->transform_type) != AMD_TRANSFORM_CREATE_ZERO)
+		return;
+	for (i = 0; i < ARRAY_SIZE(ld); i++)
+		if (ld[i]) {
+			ld[i]->transform_type =
+				__cpu_to_le32(AMD_TRANSFORM_CREATE_REDUNDANCY);
+			ld[i]->attribute &= ~__cpu_to_le32(AMD_ATTR_HIDDEN);
+		}
+	if (a->info.resync_start != MaxSector) {
+		v->mon.init_ckpt = amd_sync_to_volume(v, a->info.resync_start);
+		v->mon.init_tlog = 1;	/* written by amd_sync_metadata */
+	}
+	super->config_dirty = 1;
+	dprintf("array %d: the AMD zeroing goes on as an initialization\n",
+		a->info.container_member);
+}
+
 static int amd_set_array_state(struct active_array *a, int consistent)
 {
 	struct amd_vol *v = amd_active_vol(a);
@@ -10112,6 +11823,7 @@ static int amd_set_array_state(struct active_array *a, int consistent)
 	if (consistent == 2) {
 		/* before md may write: written by amd_sync_metadata first */
 		amd_mark_missing(a, v);
+		amd_zeroing_to_init(a, v);
 		v->mon.members_checked = 1;
 		consistent = is_resync_complete(&a->info);
 		/* degraded: active, so that md rebuilds onto what it gets (as IMSM) */
@@ -10208,6 +11920,12 @@ static int amd_targets_in_sync(struct active_array *a, struct amd_vol *v)
 	struct mdinfo *dev;
 	int slot;
 
+	/* a replacement: the spare, not the member md has in the slot too */
+	if (v->mon.replacing) {
+		dev = amd_disk_dev(a->container->sb, a,
+				   __le64_to_cpu(v->mon.rebuild_el.id.id));
+		return dev && (dev->curr_state & (DS_INSYNC | DS_FAULTY)) == DS_INSYNC;
+	}
 	for (slot = 0; slot < a->info.array.raid_disks; slot++) {
 		int target = slot == v->mon.rebuild_slot ||
 			     (v->grow == AMD_GROW_MIRRORS && amd_grow_target(v, slot) &&
@@ -10270,6 +11988,71 @@ static void amd_mirror_failed(struct amd_super *super, struct amd_vol *v,
 			}
 }
 
+/*
+ * md's two devices in the slot of @v whose member it replaces (mdadm
+ * --replace, recorded as a rebuild: amd_spare_update): the member, and the
+ * spare md recovers as its replacement - told apart by their own states,
+ * the slot's number is the same.
+ * The spare in sync: md fails the member as it ends a replacement.  The end
+ * is recorded as a rebuild's (amd_finish_rebuild); the member's disk is left
+ * free, as the AMD driver leaves the disk a Transform no longer has (rcraid
+ * 9.3.3-00302, q26repl: PD ONLINE, SpareInfo 0).
+ * The spare failed: the rebuild recorded goes, as with a target md fails,
+ * and the member is in service again - md kept it in sync all along.
+ * The member failed: md goes on with the spare alone, a rebuild; the
+ * member's element is failed on errors, as any member md fails.
+ */
+static void amd_replace_step(struct active_array *a, struct amd_vol *v)
+{
+	struct amd_super *super = a->container->sb;
+	int vol = a->info.container_member, n = v->mon.rebuild_slot;
+	__u64 id = __le64_to_cpu(v->mon.rebuild_el.id.id);
+	__u64 own = __le64_to_cpu(v->el[n].id.id);
+	struct mdinfo *spare = amd_disk_dev(super, a, id);
+	struct mdinfo *member = amd_disk_dev(super, a, own);
+	struct amd_disk *d;
+
+	if (spare && (spare->curr_state & DS_FAULTY)) {
+		d = amd_find_disk(super, id);
+		if (d)
+			amd_md_failed(super, d);
+		v->mon.rebuilding = 0;
+		v->mon.replacing = 0;
+		if (amd_rebuild_slot(v) == n) {
+			v->mon.rebuild_recorded = 0;
+			v->mon.tlog_dirty = 2;
+			amd_ld_clear_transform(v->ld);
+			amd_end_transform(super, vol,
+					  __le32_to_cpu(v->ld->transform_type),
+					  AMD_TRANSFORM_FAILED);
+		}
+		amd_kmsg("subarray-%d: md failed disk %016llx replacing member %d: the replacement dropped",
+			 vol, (unsigned long long)id, n);
+		if (!member || (member->curr_state & DS_FAULTY))
+			return;
+		v->el[n].flags &= ~__cpu_to_le32(AMD_ELEMENT_OFFLINE);
+		v->ld->state = __cpu_to_le32(amd_volume_state(super, v));
+		super->config_dirty = 1;
+		return;
+	}
+	if (spare && (spare->curr_state & DS_INSYNC)) {
+		if (!v->mon.rebuild_done)
+			dprintf("array %d member %d replaced\n", vol, n);
+		v->mon.rebuild_done = 1;	/* recorded by amd_sync_metadata */
+		return;
+	}
+	if (member && (member->curr_state & DS_FAULTY) && !amd_slot_failed(v, n)) {
+		v->el[n].flags = (v->el[n].flags & ~__cpu_to_le32(AMD_ELEMENT_MISSING)) |
+				 __cpu_to_le32(AMD_ELEMENT_FAILED);
+		super->config_dirty = 1;
+		d = amd_find_disk(super, own);
+		if (d)
+			amd_md_failed(super, d);
+		amd_kmsg("subarray-%d: member %d failed while replaced: md goes on with disk %016llx",
+			 vol, n, (unsigned long long)id);
+	}
+}
+
 static void amd_set_disk(struct active_array *a, int n, int state)
 {
 	struct amd_super *super = a->container->sb;
@@ -10278,6 +12061,10 @@ static void amd_set_disk(struct active_array *a, int n, int state)
 
 	if (!v || n < 0)
 		return;
+	if (v->mon.rebuilding && v->mon.replacing && n == v->mon.rebuild_slot) {
+		amd_replace_step(a, v);
+		return;
+	}
 	if (v->mon.rebuilding && v->grow == AMD_GROW_MIRRORS &&
 	    amd_grow_target(v, n)) {
 		if (state & DS_FAULTY)
@@ -10325,6 +12112,18 @@ static void amd_set_disk(struct active_array *a, int n, int state)
 	/* past the elements: the mirror a RAIDABLE grows by, not recorded */
 	if (n >= v->nel || !(state & DS_FAULTY))
 		return;
+	/*
+	 * Two devices in the slot (a replacement): the one md failed may be
+	 * the spare it dropped, or the member it has replaced - the element's
+	 * disk is the one to look at.
+	 */
+	if (amd_slot_devs(a, n) > 1) {
+		struct mdinfo *dev = amd_disk_dev(super, a,
+						  __le64_to_cpu(v->el[n].id.id));
+
+		if (dev && !(dev->curr_state & DS_FAULTY))
+			return;
+	}
 	if (amd_fail_element(super, v, n, AMD_ELEMENT_FAILED))
 		dprintf("array %d member %d failed\n",
 			a->info.container_member, n);
@@ -10365,6 +12164,29 @@ static void amd_mark_missing(struct active_array *a, struct amd_vol *v)
 	int i;
 
 	for (i = 0; i < v->nel; i++) {
+		/*
+		 * A new mirror of a RAID0 becoming a RAID10 whose disk is not
+		 * here (started with mdadm -R): offline as well.  md recovers
+		 * the new mirrors all together (amd_activate_mirrors), so the
+		 * migration would wait for that disk for good; the AMD driver
+		 * takes an element it does not find out of service at start-up
+		 * (RC_ValidateLogicalElement) and goes on with the others
+		 * (RC_CheckTransformStatus @0018ec70) - the RAID10 it makes
+		 * critical, the mirror rebuilt in place once its disk is back
+		 * (amd_spare_own).
+		 */
+		if (v->grow == AMD_GROW_MIRRORS && amd_grow_target(v, i) &&
+		    amd_element_usable(&v->el[i]) &&
+		    !amd_member_disk(super, __le64_to_cpu(v->el[i].id.id))) {
+			if (amd_fail_element(super, v, i, AMD_ELEMENT_OFFLINE)) {
+				amd_kmsg("subarray-%d: new mirror %d (disk %016llx) is missing, recorded as offline: the migration goes on without it",
+					 a->info.container_member, i,
+					 (unsigned long long)__le64_to_cpu(v->el[i].id.id));
+				/* managemon gave up on the mirrors while it was in */
+				a->check_degraded = 1;
+			}
+			continue;
+		}
 		/*
 		 * Not yet md's (the new members of a migration onto more
 		 * disks), or a RAID0's new member md fills by the reshape
@@ -10635,77 +12457,427 @@ static int amd_write_changed(struct amd_super *super)
 }
 
 /*
- * mdadm --kill-subarray: the volume is stopped (Kill_subarray checks).  As
- * IMSM, not when a later volume runs: it would be renumbered under md.  A
- * Legacy LD (a disk with data) is no subarray (amd_parse_packet).
+ * mdadm --kill-subarray of volume @vol, LD @id.  The later volumes move
+ * down a place, as the AMD driver numbers them - by their order in the
+ * packet (amd_remove_volume) -, and so do the md arrays that run them:
+ * md array @md[i].devnm runs volume @md[i].vol.
+ */
+struct amd_update_kill {
+	int type;
+	int vol;
+	__u64 id;
+	int nmd;
+	struct amd_kill_md {
+		char devnm[MD_NAME_MAX];
+		int vol;
+	} md[AMD_MAX_VOL];
+};
+
+/*
+ * md array @devnm runs volume @from of container @cont: make it volume @to
+ * in its metadata_version, the mark in front kept ('-': mdmon is to leave
+ * the array alone, msg.c block_subarray, Manage.c readonly).  md takes a
+ * new name of external metadata from a running array ("Changing the
+ * details of 'external' metadata is always permitted", md.c
+ * metadata_store), the I/O goes on.  The monitor calls it: no allocation
+ * (amd_mm_room), md has a buffer ready for the write (__ATTR_PREALLOC).
+ * @to < 0: only see whether md runs it so.  1 if md does not (any more: a
+ * stopped array has "none"), 0 if it does (renumbered), -1 if md did not
+ * take the new number.
+ */
+static int amd_md_renumber(const char *devnm, const char *cont, int from,
+			   int to)
+{
+	char path[80], buf[80], want[48];
+	int fd, len, rv = 1;
+
+	snprintf(path, sizeof(path), "/sys/block/%s/md/metadata_version", devnm);
+	fd = open(path, O_RDWR);
+	if (fd < 0)
+		return 1;
+	len = pread(fd, buf, sizeof(buf) - 1, 0);
+	/* every newline: md shows one more while it takes a new name (load_sys) */
+	while (len > 0 && buf[len - 1] == '\n')
+		len--;
+	buf[len > 0 ? len : 0] = 0;
+	snprintf(want, sizeof(want), "%s/%d", cont, from);
+	if (len > (int)MD_VER_EXT_LEN &&
+	    strncmp(buf, MD_VER_EXT, MD_VER_EXT_LEN) == 0 &&
+	    strcmp(buf + MD_VER_BLOCKED_IDX + 1, want) == 0) {
+		rv = 0;
+		len = MD_VER_BLOCKED_IDX + 1;
+		len += snprintf(buf + len, sizeof(buf) - len, "%s/%d", cont, to);
+		if (to >= 0 && pwrite(fd, buf, len, 0) != len)
+			rv = -1;
+	}
+	close(fd);
+	return rv;
+}
+
+/*
+ * Move the md arrays of @u down a place, in order: no two of them run one
+ * volume number at any time.  Those at the new one already stay.  How
+ * many md did not take theirs.
+ */
+static int amd_kill_renumber(const char *cont, const struct amd_update_kill *u)
+{
+	int n, i, bad = 0;
+
+	for (n = u->vol + 1; n < AMD_MAX_VOL; n++)
+		for (i = 0; i < u->nmd; i++)
+			if (u->md[i].vol == n &&
+			    amd_md_renumber(u->md[i].devnm, cont, n, n - 1) < 0)
+				bad++;
+	return bad;
+}
+
+/*
+ * Is md array @devnm, marked '-' (mdmon leaves it alone), read-only?
+ * Manage.c marks a read-only array so; Grow.c a reshape (freeze_container).
+ */
+static int amd_md_readonly(char *devnm)
+{
+	struct mdinfo *sra = sysfs_read(-1, devnm, GET_VERSION);
+	char buf[SYSFS_MAX_BUF_SIZE];
+	int ro;
+
+	ro = sra && sysfs_get_str(sra, NULL, "array_state", buf,
+				  sizeof(buf)) > 0 &&
+	     strncmp(buf, "readonly", 8) == 0;
+	sysfs_free(sra);
+	return ro;
+}
+
+/*
+ * The md arrays of the volumes after @u->vol of container @st, into @u.
+ * Not while mdadm reshapes one: the reshape holds its number (mdadm
+ * --grow, manage_reshape_amd) and writes its metadata_version back as it
+ * ends (Grow.c unfreeze_container).  0, or 1 (said here).
+ */
+static int amd_kill_mds(struct supertype *st, struct amd_update_kill *u)
+{
+	struct amd_super *super = st->sb;
+	struct mdstat_ent *mdstat = mdstat_read(0, 0), *e;
+	int n, rv = 0;
+
+	for (e = mdstat; e && !rv; e = e->next) {
+		if (!is_container_member(e, st->devnm) ||
+		    parse_num(&n, to_subarray(e, st->devnm)) != 0 ||
+		    n <= u->vol)
+			continue;
+		if (n >= super->nvol || u->nmd >= AMD_MAX_VOL) {
+			pr_err("%s runs subarray-%d, which %s does not have\n",
+			       e->devnm, n, st->devnm);
+			rv = 1;
+		} else if (super->vol[n].grow ||
+			   (e->metadata_version[MD_VER_BLOCKED_IDX] == '-' &&
+			    !amd_md_readonly(e->devnm))) {
+			pr_err("subarray-%d (%s) is being reshaped: delete subarray-%d when it ends\n",
+			       n, e->devnm, u->vol);
+			rv = 1;
+		} else {
+			snprintf(u->md[u->nmd].devnm, MD_NAME_MAX, "%s",
+				 e->devnm);
+			u->md[u->nmd++].vol = n;
+		}
+	}
+	free_mdstat(mdstat);
+	return rv;
+}
+
+/*
+ * After --kill-subarray: the map ("/md127/1": Incremental compares it) and
+ * udev (MD_MEMBER of mdadm --detail --export) follow what md has now,
+ * whatever happened.
+ */
+static void amd_kill_follow(struct map_ent **map,
+			    const struct amd_update_kill *u)
+{
+	int i, changed = 0;
+
+	for (i = 0; i < u->nmd; i++) {
+		struct mdinfo *sra = sysfs_read(-1, (char *)u->md[i].devnm,
+						GET_VERSION);
+		struct map_ent *me;
+
+		if (!sra)
+			continue;
+		/* "/md127/1": the mark in front is the map's own */
+		me = map_by_devnm(map, sra->sys_name);
+		if (me && me->metadata[0] && sra->text_version[0] &&
+		    strcmp(me->metadata + 1, sra->text_version + 1) != 0) {
+			snprintf(me->metadata, sizeof(me->metadata), "%c%s",
+				 me->metadata[0], sra->text_version + 1);
+			changed = 1;
+		}
+		sysfs_uevent(sra, "change");
+		sysfs_free(sra);
+	}
+	if (changed)
+		map_write(*map);
+}
+
+/*
+ * mdadm --kill-subarray: the volume is stopped (Kill_subarray checks).  The
+ * later ones move down a place, the md arrays that run them too: under the
+ * map lock, no mdadm assembles or creates a volume meanwhile, and with the
+ * container open O_EXCL (open_subarray), none reshapes one.  A Legacy LD
+ * (a disk with data) is no subarray (amd_parse_packet).
  */
 static int kill_subarray_amd(struct supertype *st, char *subarray_id)
 {
 	struct amd_super *super = st->sb;
-	struct amd_update_disk *u;
+	struct map_ent *map = NULL;
+	struct amd_update_kill *u;
 	unsigned long vol;
-	char *ep, sub[16];
-	int i, rv;
+	char *ep;
+	int rv;
 
 	vol = strtoul(subarray_id, &ep, 10);
 	if (!super || !super->packet || *ep || ep == subarray_id ||
 	    vol >= (unsigned long)super->nvol)
 		return 2;
-	for (i = vol + 1; i < super->nvol; i++) {
-		snprintf(sub, sizeof(sub), "%d", i);
-		if (is_subarray_active(sub, st->devnm)) {
-			pr_err("deleting subarray-%lu would renumber active subarray-%d, aborting\n",
-			       vol, i);
-			return 2;
-		}
+	u = xcalloc(1, sizeof(*u));
+	u->type = AMD_UPDATE_KILL;
+	u->vol = vol;
+	u->id = __le64_to_cpu(super->vol[vol].ld->id.id);
+	if (map_lock(&map))
+		pr_err("failed to get exclusive lock on mapfile - continue anyway...\n");
+	if (amd_kill_mds(st, u) != 0) {
+		free(u);
+		map_unlock(&map);
+		return 2;
 	}
 	if (st->update_tail) {
-		__u64 id = __le64_to_cpu(super->vol[vol].ld->id.id);
+		/* mdmon moves the md arrays down with the volumes */
+		struct amd_update_kill *m = xmalloc(sizeof(*m));
 
-		u = xcalloc(1, sizeof(*u));
-		u->type = AMD_UPDATE_KILL;
-		u->major = vol;
-		u->id = id;
-		append_metadata_update(st, u, sizeof(*u));
+		*m = *u;	/* freed as it is sent */
+		append_metadata_update(st, m, sizeof(*m));
 		/* sent here: Kill_subarray would not know how it went */
-		rv = amd_mdmon_recorded(st, amd_lacks_volume, &id);
+		rv = amd_mdmon_recorded(st, amd_lacks_volume, &u->id);
 		if (rv > 0)
 			pr_err("mdmon did not delete subarray-%lu (see dmesg)\n",
 			       vol);
-		return rv != 0;
+		rv = rv != 0;
+	} else {
+		/* no mdmon: this process writes it */
+		super->legacy_checked = 1;
+		amd_remove_volume(super, vol);
+		amd_repair_legacy(super, 1);	/* as -C does: see amd_repair_legacy */
+		rv = amd_write_changed(super);
 	}
-	/* no mdmon: this process writes it */
-	super->legacy_checked = 1;
-	amd_remove_volume(super, vol);
-	amd_repair_legacy(super, 1);	/* as -C does: see amd_repair_legacy */
-	return amd_write_changed(super);
+	/* mdmon has moved them (amd_kill_volume): only one md did not take there */
+	if (rv == 0 && amd_kill_renumber(st->devnm, u) != 0)
+		pr_err("cannot give every later subarray its new number: see /proc/mdstat\n");
+	amd_kill_follow(&map, u);
+	map_unlock(&map);
+	free(u);
+	return rv;
+}
+
+/* the volume md array @devnm runs in @u, or -1 */
+static int amd_kill_md_vol(const struct amd_update_kill *u,
+			   const char *devnm)
+{
+	int i;
+
+	for (i = 0; i < u->nmd; i++)
+		if (strcmp(u->md[i].devnm, devnm) == 0)
+			return u->md[i].vol;
+	return -1;
+}
+
+/* managemon: a KILL whose md arrays the monitor can take as names in /sys/block */
+static int amd_kill_valid(const struct amd_update_kill *u)
+{
+	int i;
+
+	if (u->nmd < 0 || u->nmd > AMD_MAX_VOL)
+		return 0;
+	for (i = 0; i < u->nmd; i++)
+		if (!memchr(u->md[i].devnm, 0, MD_NAME_MAX) ||
+		    strncmp(u->md[i].devnm, "md", 2) != 0 ||
+		    strchr(u->md[i].devnm, '/'))
+			return 0;
+	return 1;
 }
 
 /*
  * KILL (monitor): the volume mdadm --kill-subarray named, if not running.
- * mdadm has checked both already; a refusal here (a volume started or the
+ * mdadm has checked it already; a refusal here (a volume started or the
  * packet changed in between) goes to the log, and mdadm finds the volume
- * still on the disks (amd_mdmon_recorded).
+ * still on the disks (amd_mdmon_recorded).  The later volumes move down a
+ * place, and with them the md arrays that run them, in md (their
+ * metadata_version) and in mdmon (container_member) at once: managemon
+ * reads either only with no update queued (managemon.c do_manager) - it
+ * takes an array mdmon does not run yet by its metadata_version
+ * (manage_new), and a RAID0 is none it runs.  Every array md runs after
+ * @u->vol is to be in @u: mdadm listed them (amd_kill_mds).  One md has
+ * stopped is still the monitor's for a while: not the volume deleted - its
+ * last state would go to the next one -, a later one moves down too.
  */
-static void amd_kill_volume(struct supertype *st, const struct amd_update_disk *u)
+static void amd_kill_volume(struct supertype *st,
+			    const struct amd_update_kill *u)
 {
 	struct amd_super *super = st->sb;
 	struct active_array *a;
 
-	if (u->major < 0 || u->major >= super->nvol ||
-	    __le64_to_cpu(super->vol[u->major].ld->id.id) != u->id) {
+	if (u->vol < 0 || u->vol >= super->nvol ||
+	    __le64_to_cpu(super->vol[u->vol].ld->id.id) != u->id) {
 		amd_kmsg("cannot delete subarray-%d: the volume changed meanwhile",
-			 u->major);
+			 u->vol);
 		return;
 	}
-	for (a = st->arrays; a; a = a->next)
-		if (a->info.container_member >= u->major) {
-			amd_kmsg("cannot delete subarray-%d: subarray-%d is running",
-				 u->major, a->info.container_member);
+	for (a = st->arrays; a; a = a->next) {
+		int n = a->info.container_member;
+
+		if (n == u->vol) {
+			amd_kmsg("cannot delete subarray-%d: it is running",
+				 u->vol);
 			return;
 		}
-	amd_remove_volume(super, u->major);
-	dprintf("volume %d deleted\n", u->major);
+		if (n > u->vol && amd_kill_md_vol(u, a->info.sys_name) != n &&
+		    amd_md_renumber(a->info.sys_name, st->devnm, n, -1) == 0) {
+			amd_kmsg("cannot delete subarray-%d: %s runs subarray-%d, mdadm did not say",
+				 u->vol, a->info.sys_name, n);
+			return;
+		}
+	}
+	amd_remove_volume(super, u->vol);
+	if (amd_kill_renumber(st->devnm, u) != 0)
+		amd_kmsg("subarray-%d deleted, but md did not take every new number of the later ones",
+			 u->vol);
+	for (a = st->arrays; a; a = a->next)
+		if (a->info.container_member > u->vol)
+			a->info.container_member--;
+	dprintf("volume %d deleted\n", u->vol);
+}
+
+/* amd_mdmon_recorded of RECOVER: the members are in service */
+static int amd_recovered(struct amd_super *super, const void *arg)
+{
+	const struct amd_update_recover *u = arg;
+	const struct amd_vol *v = amd_vol_by_id(super, u->id);
+	int i;
+
+	if (!v)
+		return 0;
+	for (i = 0; i < v->nel; i++)
+		if ((u->slots & (1ULL << i)) && !amd_slot_usable(v, i))
+			return 0;
+	return 1;
+}
+
+/*
+ * mdadm -A --force (st->force, Assemble.c): each volume of the container
+ * that does not run and cannot get the members it needs back in service
+ * (amd_force_slots), recorded before md is given the volume - by mdmon if
+ * it runs for the container, else here, the container held O_EXCL as
+ * Kill_subarray holds it - so that mdmon, the BIOS and the AMD drivers see
+ * the volume as md runs it.  The container is read again then.
+ */
+static void amd_force_volumes(struct supertype *st)
+{
+	struct amd_super *super = st->sb;
+	int mdmon = mdmon_running(st->container_devnm);
+	int vol, i, fd = -1, tried = 0;
+	struct amd_update_recover u;
+	char sub[16];
+
+	for (vol = 0; vol < super->nvol; vol++) {
+		struct amd_vol *v = &super->vol[vol];
+
+		snprintf(sub, sizeof(sub), "%d", vol);
+		if (is_subarray_active(sub, st->container_devnm))
+			continue;
+		memset(&u, 0, sizeof(u));
+		u.slots = amd_force_slots(super, v);
+		if (!u.slots)
+			continue;
+		if (!mdmon && !tried) {
+			fd = open_dev_excl(st->container_devnm);
+			if (!is_fd_valid(fd)) {
+				pr_err("/dev/%s is busy: no member forced back into its volumes\n",
+				       st->container_devnm);
+				return;
+			}
+		}
+		tried = 1;
+		for (i = 0; i < v->nel; i++) {
+			struct amd_disk *d = amd_find_disk(super,
+					__le64_to_cpu(v->el[i].id.id));
+			char *name;
+
+			if (!(u.slots & (1ULL << i)) || !d)
+				continue;
+			name = map_dev(d->major, d->minor, 0);
+			pr_err("subarray-%d: member %d (%s), recorded %s, back in service (--force)\n",
+			       vol, i, name ? name : "its disk",
+			       __le32_to_cpu(v->el[i].flags) & AMD_ELEMENT_FAILED ?
+			       "failed" : "missing");
+		}
+		u.type = AMD_UPDATE_RECOVER;
+		u.vol = vol;
+		u.id = __le64_to_cpu(v->ld->id.id);
+		if (mdmon) {
+			struct amd_update_recover *m = xmalloc(sizeof(*m));
+
+			*m = u;
+			st->update_tail = &st->updates;
+			append_metadata_update(st, m, sizeof(*m));
+			if (amd_mdmon_recorded(st, amd_recovered, &u) > 0)
+				pr_err("mdmon did not record subarray-%d (see dmesg)\n",
+				       vol);
+		} else {
+			amd_recover_slots(super, v, u.slots);
+		}
+	}
+	if (!tried)
+		return;
+	if (!mdmon) {
+		super->legacy_checked = 1;
+		amd_repair_legacy(super, 1);	/* as -C does: see amd_repair_legacy */
+		amd_write_changed(super);
+		close(fd);
+	}
+	/* what is on the disks now, recorded or not */
+	fd = open_dev(st->container_devnm);
+	if (!is_fd_valid(fd) || load_container_amd(st, fd, NULL) != 0)
+		pr_err("cannot read /dev/%s again\n", st->container_devnm);
+	close_fd(&fd);
+}
+
+/*
+ * RECOVER (monitor): members mdadm -A --force puts back in service before
+ * it starts the volume (amd_force_volumes).  Not if the volume runs, nor if
+ * it or the members changed meanwhile: the kernel log says so, and mdadm
+ * finds them still out of service (amd_mdmon_recorded).
+ */
+static void amd_recover_update(struct supertype *st,
+			       const struct amd_update_recover *u)
+{
+	struct amd_super *super = st->sb;
+	struct amd_vol *v;
+	int i;
+
+	if (u->vol < 0 || u->vol >= super->nvol ||
+	    __le64_to_cpu(super->vol[u->vol].ld->id.id) != u->id ||
+	    amd_vol_array(st, u->vol)) {
+		amd_kmsg("cannot force subarray-%d together: it changed or started meanwhile",
+			 u->vol);
+		return;
+	}
+	v = &super->vol[u->vol];
+	for (i = 0; i < v->nel; i++)
+		if ((u->slots & (1ULL << i)) && !amd_forceable(super, v, i)) {
+			amd_kmsg("cannot force member %d of subarray-%d back: it changed meanwhile",
+				 i, u->vol);
+			return;
+		}
+	amd_recover_slots(super, v, u->slots);
+	amd_kmsg("subarray-%d: members recorded failed or missing are back in service (mdadm --force)",
+		 u->vol);
 }
 
 /* the volume number of member array @devnm (its metadata_version: "/md127/1"), or -1 */
@@ -10882,13 +13054,12 @@ struct amd_update_migrate {
  * Can @v start a migration now (mdadm --grow)?  As the AMD driver checks one
  * (rcblob RC_TransformCheck; "AMD RAID User Guide" 2.5): the whole volume -
  * NORMAL, every member in service and here -, no other transform of it (an
- * initialization, a check, a rebuild, a migration).  And mdmon to record it.
+ * initialization, a check, a rebuild, a migration).  And mdmon to record it
+ * (amd_grow_ready).
  */
-static int amd_grow_ready(struct supertype *st, struct amd_vol *v,
-			  const char *dev)
+static int amd_vol_whole(struct amd_super *super, struct amd_vol *v,
+			 const char *dev)
 {
-	struct amd_super *super = st->sb;
-
 	if (v->blocked || v->link || v->ld->transform_type) {
 		pr_err("%s: the AMD volume %s: it cannot be grown now\n", dev,
 		       v->blocked ? v->blocked :
@@ -10901,6 +13072,14 @@ static int amd_grow_ready(struct supertype *st, struct amd_vol *v,
 		pr_err("%s: AMD grows a volume with all its members only\n", dev);
 		return 0;
 	}
+	return 1;
+}
+
+static int amd_grow_ready(struct supertype *st, struct amd_vol *v,
+			  const char *dev)
+{
+	if (!amd_vol_whole(st->sb, v, dev))
+		return 0;
 	if (!st->update_tail) {
 		pr_err("%s: mdmon does not run for /dev/%s\n", dev,
 		       st->container_devnm);
@@ -11028,10 +13207,11 @@ static struct amd_ld *amd_mirrors_ld(struct amd_super *super,
 
 /*
  * The RAID5 of @n disks a RAID5, or a RAID1 of two, @v becomes, as rcadm -T
- * -r5 records it (q8m-e2mid, q8m-e3bmid) - or the RAID0 of @n a RAID0
- * becomes, as -T -r0 (q8m-e1mid): its members where they are, the new ones
- * on spares of the container laid out as they are (amd_free_spare),
- * distinct disks; the data of each at AllocatedSpace + 0x800 - they move
+ * -r5 records it (q8m-e2mid, q8m-e3bmid) - or the RAID0 of @n a RAID0 or
+ * a RAIDABLE becomes, as -T -r0 (q8m-e1mid; dumps/2026-11-23-q26r0): its
+ * members where they are, the new ones on spares of the container laid
+ * out as they are (amd_free_spare), distinct disks; the data of each at
+ * AllocatedSpace + 0x800 - they move
  * down, or stay there (q8m-e1cmid) -, every element as large as the
  * members (md keeps their size: the capacity grows by them).  A RAID0
  * has the flags of its elements as the AMD driver leaves them
@@ -11046,13 +13226,15 @@ static struct amd_ld *amd_disks_ld(struct amd_super *super, struct amd_vol *v,
 	unsigned int room = amd_ld_size(v->ld) +
 			    sizeof(struct amd_element) * (n - v->nel);
 	struct amd_ld *t = xmalloc(room);
-	int raid0 = v->level == 0, i;
+	int raid0 = amd_ld_raid0_source(v->ld), i;
 	int in_place = amd_data_gap(&v->el[0], AMD_MIB);
 	int up = in_place && n == v->nel && chunk != (int)v->chunk_sectors * 512;
 	struct amd_element *tel;
 
 	*size = amd_ld_shell(v->ld, n, t, room);
 	if (raid0) {
+		/* a RAIDABLE's too, its one element the first */
+		t->device_type = __cpu_to_le32(AMD_LDT_RAID10N);
 		t->first_count = __cpu_to_le32(n);
 	} else if (v->level != 10) {
 		t->device_type = __cpu_to_le32(AMD_LDT_RAID50);
@@ -11288,6 +13470,52 @@ static int amd_reshape_mirrors(struct supertype *st, int vol,
 	return 0;
 }
 
+/*
+ * mdadm --grow <RAID10 N x 2> --level=0: the RAID0 of N md takes it over as
+ * (raid0.c raid0_takeover_raid10: near 2, one member of each mirror kept;
+ * Grow.c remove_disks_for_takeover takes the others out once we have said
+ * yes).  The data stay where they are: RAID10N N x 2 stripes its mirrors as
+ * the RAID0 N x 1 of one member of each - the way amd_reshape_mirrors goes
+ * the other way -, so one configuration with that RAID0 is all there is to
+ * write, as IMSM records it (CH_TAKEOVER): no AMD transform, nothing to go
+ * on with.  The AMD driver migrates "almost any" level into any ("AMD RAID
+ * User Guide" 2.6), to the same LD.  As it checks a migration
+ * (amd_grow_ready): the whole volume, no transform.  mdmon records it once
+ * md has let the mirrors go (amd_takeover_update).
+ */
+static int amd_reshape_raid0(struct supertype *st, int vol,
+			     struct shape *shape, struct context *c)
+{
+	struct amd_super *super = st->sb;
+	struct amd_vol *v = &super->vol[vol];
+	struct amd_update_disk *u;
+	int n = v->nel / 2;
+
+	if (v->level != 10 || __le32_to_cpu(v->ld->device_type) != AMD_LDT_RAID10N ||
+	    __le32_to_cpu(v->ld->second_count) != 2 || n < 2) {
+		pr_err("%s: AMD metadata makes a RAID0 of a RAID10 only (an AMD RAID0 has two disks at least)\n",
+		       shape->dev);
+		return 1;
+	}
+	if ((shape->layout != UnSet && shape->layout != 0) ||
+	    (shape->delta_disks != UnSet && shape->delta_disks != -n)) {
+		pr_err("%s: AMD makes a RAID10 of %d disks a RAID0 of %d, the chunk as it is\n",
+		       shape->dev, v->nel, n);
+		return 1;
+	}
+	if (!amd_grow_ready(st, v, shape->dev))
+		return 1;
+	u = xcalloc(1, sizeof(*u));
+	u->type = AMD_UPDATE_TAKEOVER;
+	u->major = vol;
+	u->id = __le64_to_cpu(v->ld->id.id);
+	append_metadata_update(st, u, sizeof(*u));
+	if (c->verbose >= 0)
+		pr_err("%s: md keeps one member of each mirror, mdmon records the RAID0 of %d (RAID10 -> RAID0)\n",
+		       shape->dev, n);
+	return 0;
+}
+
 /* md has the volume of @st in sync: md reshapes no array it is to resync (raid5_start_reshape) */
 static int amd_md_clean(struct supertype *st)
 {
@@ -11300,25 +13528,51 @@ static int amd_md_clean(struct supertype *st)
 }
 
 /*
+ * md runs the volume of @st as a RAID0 - a RAIDABLE it took over from the
+ * RAID1 of one (raid0.c raid0_takeover_raid1) -, of a *chunk in bytes.
+ */
+static int amd_md_raid0(struct supertype *st, int *chunk)
+{
+	struct mdinfo md = { 0 };
+	char buf[SYSFS_MAX_BUF_SIZE];
+	unsigned long long n;
+
+	snprintf(md.sys_name, sizeof(md.sys_name), "%s", st->devnm);
+	if (sysfs_get_str(&md, NULL, "level", buf, sizeof(buf)) <= 0 ||
+	    strncmp(buf, "raid0", 5) != 0 ||
+	    sysfs_get_ll(&md, NULL, "chunk_size", &n) != 0)
+		return 0;
+	*chunk = n;
+	return 1;
+}
+
+/*
  * mdadm --grow <RAID5> --raid-devices=N, or <RAID1 of two> --level=5
  * --layout=right-asymmetric --raid-devices=N: more data disks, as rcadm -T
  * -r5 records it (amd_disks_ld) - and <RAID0> --raid-devices=N, as -T -r0:
  * md takes it over as a RAID4 without its parity (Grow.c); mdmon, which
  * does not run for a container of RAID0s, starts as for a RAID0 made a
- * RAID10 (amd_reshape_mirrors).  md reshapes it, moving data_offset as AMD
- * moves the data (container_content gives the new offsets for Grow.c,
- * set_metadata_data_offset), held behind the transform log, which goes
- * before each region as the AMD driver writes it (manage_reshape_amd):
- * either goes on with it from the mark.  mdadm --grow <RAID5 or RAID10>
- * --chunk=K, with --raid-devices=N or not for the RAID5: another chunk,
- * which AMD itself never makes, recorded as its driver carries it out
- * (AMD_TFLAGS_DISKS) - the same LD, the new CacheTagSize, the data moving
- * down as with more disks; a chunk the menu has (64, 128, 256 KiB) that
- * divides the members (raid5.c raid5_size, raid10.c raid10_check_reshape).
+ * RAID10 (amd_reshape_mirrors).  The same for a RAIDABLE md runs as the
+ * RAID0 of its disk (--level=0 first): rcadm -T -r0 makes it the RAID0 of
+ * that disk and the new ones, its data moving as a RAID0's (rcraid
+ * 9.3.3-00302, dumps/2026-11-23-q26r0).  md reshapes it, moving
+ * data_offset as AMD moves the data (container_content gives the new
+ * offsets for Grow.c, set_metadata_data_offset), held behind the transform
+ * log, which goes before each region as the AMD driver writes it
+ * (manage_reshape_amd): either goes on with it from the mark.  mdadm
+ * --grow <RAID0, RAID5 or RAID10> --chunk=K, with --raid-devices=N or not
+ * for a RAID0 or a RAID5: another chunk, which AMD itself never makes,
+ * recorded as its driver carries it out (AMD_TFLAGS_DISKS) - the same LD,
+ * the new CacheTagSize, the data moving down as with more disks (rcraid
+ * 9.3.3-00302 finishes that of a RAID0 too, q9c-stripe-change, and goes on
+ * with one md left midway, q26chunk); a chunk the menu has (64, 128, 256
+ * KiB) that divides the members (raid5.c raid5_size, raid10.c
+ * raid10_check_reshape).  md restripes a RAID0 as its RAID4 without the
+ * parity, as for more disks.
  * As the AMD driver checks (rcblob RC_TransformCheck,
  * RC_CreateTransformRaidArray): the whole volume, no other transform, the
- * chunk of a RAID0 or a RAID1 the same - and, as rcadm, RAID5's layout;
- * 8 disks at most, as -C (--force: more).  Data an earlier migration
+ * chunk of a RAID1 the same - and, as rcadm, RAID5's layout; 8 disks at
+ * most, as -C (--force: more).  Data an earlier migration
  * moved already stay where they are, as the AMD driver moves them on
  * (q8m-e1cmid, AMD_TFLAGS_DISKS_IN_PLACE): md without a new data_offset,
  * the first stripes through AMD's log of the data (manage_reshape_amd).
@@ -11341,14 +13595,14 @@ static int amd_reshape_disks(struct supertype *st, int vol,
 	struct amd_super *super = st->sb;
 	struct amd_vol *v = &super->vol[vol];
 	int delta = shape->delta_disks == UnSet ? 0 : shape->delta_disks;
-	int n, chunk = v->chunk_sectors * 512;
-	int new_chunk = shape->chunk ? shape->chunk : chunk;
 	int in_place = amd_data_gap(&v->el[0], AMD_MIB);
+	int raid0, n, chunk, new_chunk, md_chunk;
 	unsigned int size;
 	struct amd_ld *t;
 	int i, fd;
 
-	if (v->level == 0)
+	/* a RAIDABLE here: md runs it as a RAID0 of one (reshape_super_amd) */
+	if (v->level == 0 || v->single)
 		amd_grow_mdmon(st);
 	if (v->level == 0 && v->grow == AMD_GROW_RESHAPE && st->update_tail &&
 	    !amd_tlog_scan(super, v, v->link, AMD_TRANSFORM_NORMAL, 1)) {
@@ -11361,13 +13615,23 @@ static int amd_reshape_disks(struct supertype *st, int vol,
 			pr_err("%s: the migration recorded for it had not begun: dropped\n",
 			       shape->dev);
 	}
+	raid0 = v->level == 0 || v->single;
+	/* a RAIDABLE has no chunk but the CacheTagSize the RAID0 keeps */
+	chunk = (v->single ? amd_chunk_sectors(v->ld) : v->chunk_sectors) * 512;
+	new_chunk = shape->chunk ? shape->chunk : chunk;
 	n = v->raid_disks + delta;
-	if (v->level == 0 && shape->layout != UnSet && shape->layout != 0) {
+	if (raid0 && shape->layout != UnSet && shape->layout != 0) {
 		pr_err("%s: AMD keeps a RAID0 a RAID0: no layout\n", shape->dev);
 		return 1;
 	}
-	if (v->level == 1 && (v->raid_disks != 2 ||
-			      shape->layout != ALGORITHM_RIGHT_ASYMMETRIC)) {
+	if (v->single && (!amd_md_raid0(st, &md_chunk) || md_chunk != chunk)) {
+		pr_err("%s: md runs the RAIDABLE with another chunk than AMD's, %d KiB\n",
+		       shape->dev, chunk / 1024);
+		return 1;
+	}
+	if (v->level == 1 && !raid0 &&
+	    (v->raid_disks != 2 ||
+	     shape->layout != ALGORITHM_RIGHT_ASYMMETRIC)) {
 		pr_err("%s: AMD makes a RAID5 of a RAID1 of two disks, with its layout: --level=5 --layout=right-asymmetric --raid-devices=N\n",
 		       shape->dev);
 		return 1;
@@ -11377,7 +13641,7 @@ static int amd_reshape_disks(struct supertype *st, int vol,
 		       shape->dev);
 		return 1;
 	}
-	if (v->level != 0 && shape->layout != UnSet &&
+	if (!raid0 && shape->layout != UnSet &&
 	    shape->layout != v->layout &&
 	    !(v->level == 1 && shape->layout == ALGORITHM_RIGHT_ASYMMETRIC)) {
 		pr_err("%s: AMD %s is %s only\n", shape->dev,
@@ -11386,11 +13650,17 @@ static int amd_reshape_disks(struct supertype *st, int vol,
 		return 1;
 	}
 	/* md's RAID1 has no chunk: Grow.c makes it a RAID5 of 64 KiB unless told */
-	if ((v->level == 0 || v->level == 1) &&
+	if ((v->single || v->level == 1) &&
 	    (new_chunk != chunk ||
-	     (!shape->chunk && v->level == 1 && chunk != 64 * 1024))) {
+	     (!shape->chunk && !v->single && chunk != 64 * 1024))) {
 		pr_err("%s: AMD keeps the chunk as it is, %d KiB (--chunk=%dK)\n",
 		       shape->dev, chunk / 1024, chunk / 1024);
+		return 1;
+	}
+	/* one member is laid out the same with any chunk: nothing to move */
+	if (v->level == 0 && n == 1 && new_chunk != chunk) {
+		pr_err("%s: a RAID0 of one disk has its data in the same place with any chunk: it keeps %d KiB\n",
+		       shape->dev, chunk / 1024);
 		return 1;
 	}
 	if (new_chunk != 64 * 1024 && new_chunk != 128 * 1024 &&
@@ -11414,7 +13684,7 @@ static int amd_reshape_disks(struct supertype *st, int vol,
 		       shape->dev);
 		return 1;
 	}
-	if (v->level != 0 && !v->managed) {
+	if (!raid0 && !v->managed) {
 		pr_err("%s: md runs this AMD volume read-only, mdmon keeps no state of it: it cannot be grown\n",
 		       shape->dev);
 		return 1;
@@ -11470,7 +13740,7 @@ static int amd_reshape_disks(struct supertype *st, int vol,
 			return 1;
 		}
 	/* a RAID0 has nothing to resync */
-	if (v->level != 0 && !amd_md_clean(st)) {
+	if (!raid0 && !amd_md_clean(st)) {
 		pr_err("%s: md is to resync it first\n", shape->dev);
 		return 1;
 	}
@@ -11549,12 +13819,68 @@ static int amd_reshape_disks(struct supertype *st, int vol,
 }
 
 /*
+ * mdadm --grow <RAIDABLE> --level=0, then --raid-devices=N: the RAID0 rcadm
+ * -T -r0 makes of a RAIDABLE and N - 1 disks ("AMD RAID User Guide" 2.2:
+ * "transformed later to RAID0 or RAID1").  md has no step from the RAID1
+ * of one it runs a RAIDABLE as to a RAID0 of more (Grow.c: "Cannot change
+ * number of disks with RAID1->RAID0 conversion"), so it takes two: md
+ * takes the RAID1 of one over as the RAID0 of one (raid0.c
+ * raid0_takeover_raid1: a 64 KiB chunk, the data where they are) - nothing
+ * for AMD to record, assembled again it is the RAIDABLE -, then that gets
+ * disks as any RAID0 (amd_reshape_disks).  Asked both at once, mdadm says
+ * so before anything changes: Grow.c would refuse only after the
+ * migration is recorded.
+ */
+static int amd_reshape_raidable(struct supertype *st, int vol,
+				struct shape *shape, struct context *c)
+{
+	struct amd_super *super = st->sb;
+	struct amd_vol *v = &super->vol[vol];
+	int chunk;
+
+	if (amd_md_raid0(st, &chunk)) {
+		if (shape->delta_disks != UnSet && shape->delta_disks > 0 &&
+		    (shape->level == UnSet || shape->level == 0))
+			return amd_reshape_disks(st, vol, shape, c);
+		pr_err("%s: md runs the RAIDABLE as a RAID0 of one: AMD makes it a RAID0 of more disks (--raid-devices=N); assembled again, it is the RAIDABLE\n",
+		       shape->dev);
+		return 1;
+	}
+	if (shape->delta_disks != UnSet && shape->delta_disks != 0) {
+		pr_err("%s: md takes the RAIDABLE over as a RAID0 of one first: mdadm --grow %s --level=0, then --raid-devices=%d\n",
+		       shape->dev, shape->dev,
+		       shape->raiddisks + shape->delta_disks);
+		return 1;
+	}
+	if (shape->layout != UnSet || shape->chunk) {
+		pr_err("%s: AMD makes a RAIDABLE a RAID0 with its chunk, no layout\n",
+		       shape->dev);
+		return 1;
+	}
+	if (!v->managed) {
+		pr_err("%s: the RAIDABLE volume is not in normal state: it cannot be made a RAID0 now\n",
+		       shape->dev);
+		return 1;
+	}
+	if (amd_chunk_sectors(v->ld) != 128 || v->component_size % 128) {
+		pr_err("%s: md takes it over with a 64 KiB chunk, the RAIDABLE has another\n",
+		       shape->dev);
+		return 1;
+	}
+	if (c->verbose >= 0)
+		pr_err("%s: md runs it as a RAID0 of one; to AMD it is the RAIDABLE until it gets disks (--raid-devices=N: rcadm -T -r0), and so when assembled again\n",
+		       shape->dev);
+	return 0;
+}
+
+/*
  * mdadm --grow on a volume: the migrations AMD makes that md runs as they
  * are - more capacity (--size), a RAIDABLE made a RAID1 (--raid-devices=2),
  * a RAID0 a RAID10 (--level=10) - and more disks for a RAID5 or a RAID1 of
- * two, which md reshapes as AMD moves the data (amd_reshape_disks), and
- * another chunk for a RAID5 or a RAID10, moved as AMD would move it.  For
- * any other change AMD has none, or md would restripe its own way: no AMD
+ * two and a RAIDABLE made a RAID0 (amd_reshape_raidable), which md
+ * reshapes as AMD moves the data (amd_reshape_disks), and another chunk
+ * for a RAID0, a RAID5 or a RAID10, moved as AMD would move it.  For any
+ * other change AMD has none, or md would restripe its own way: no AMD
  * software could read the volume meanwhile.
  * The RAIDABLE: md raid1 needs no restriping, Grow.c only gives the array a
  * second slot.  mdmon then takes a spare for that slot as for a rebuild
@@ -11574,7 +13900,7 @@ static int reshape_super_amd(struct supertype *st, struct shape *shape,
 	struct amd_element el;
 	struct amd_disk *d;
 	struct amd_vol *v;
-	int vol, recorded;
+	int vol, recorded, md_chunk;
 
 	vol = amd_devnm_volume(st->sb, st->devnm);
 	if (vol < 0) {
@@ -11586,12 +13912,16 @@ static int reshape_super_amd(struct supertype *st, struct shape *shape,
 	if (shape->size)
 		return amd_reshape_size(st, vol, shape, c);
 	if (shape->chunk && shape->chunk != v->chunk_sectors * 512 &&
-	    (v->level == 5 || v->level == 10) &&
+	    (v->level == 0 || v->level == 5 || v->level == 10) &&
 	    (shape->level == UnSet || shape->level == v->level) &&
 	    (shape->delta_disks == UnSet || shape->delta_disks >= 0))
 		return amd_reshape_disks(st, vol, shape, c);
 	if (shape->level == 10)
 		return amd_reshape_mirrors(st, vol, shape, c);
+	if (v->single && (shape->level == 0 || amd_md_raid0(st, &md_chunk)))
+		return amd_reshape_raidable(st, vol, shape, c);
+	if (shape->level == 0 && v->level != 0)
+		return amd_reshape_raid0(st, vol, shape, c);
 	if (shape->delta_disks != UnSet && shape->delta_disks > 0 &&
 	    ((v->level == 5 && (shape->level == UnSet || shape->level == 5)) ||
 	     (v->level == 0 && (shape->level == UnSet || shape->level == 0)) ||
@@ -11605,7 +13935,7 @@ static int reshape_super_amd(struct supertype *st, struct shape *shape,
 	if ((shape->level != UnSet && shape->level != 1) ||
 	    shape->layout != UnSet || shape->chunk ||
 	    (shape->delta_disks != 1 && shape->delta_disks != -1)) {
-		pr_err("%s: AMD metadata grows a volume's capacity (--size), a RAIDABLE into a RAID1 (--raid-devices=2), a RAID0 into a RAID10 (--level=10), a RAID0, a RAID5 or a RAID1 of two by disks (--raid-devices=N, --level=5), and changes the chunk of a RAID5 or a RAID10 (--chunk)\n",
+		pr_err("%s: AMD metadata grows a volume's capacity (--size), a RAIDABLE into a RAID1 (--raid-devices=2) or a RAID0 (--level=0), a RAID0 into a RAID10 (--level=10) and back (--level=0), a RAID0, a RAID5 or a RAID1 of two by disks (--raid-devices=N, --level=5), and changes the chunk of a RAID0, a RAID5 or a RAID10 (--chunk)\n",
 		       shape->dev);
 		return 1;
 	}
@@ -11648,6 +13978,221 @@ static int reshape_super_amd(struct supertype *st, struct shape *shape,
 	if (c->verbose >= 0)
 		pr_err("%s: mdmon will mirror it onto %s (RAIDABLE -> RAID1)\n",
 		       shape->dev, d->devname ? d->devname : "a spare");
+	return 0;
+}
+
+/*
+ * mdadm --grow --add of a Volume: element @el, a member on one more disk,
+ * goes at the end of volume @vol (LD @id), which had @nel members when
+ * mdadm read it.
+ */
+struct amd_update_append {
+	int type;
+	int vol;
+	__u64 id;
+	int nel;
+	int pad;
+	struct amd_element el;
+};
+
+/*
+ * Append @u->el to its Volume, as the AMD core lays out a Volume of one
+ * disk more at its largest (rcblob RC_CreateRaidArray: element [i][0]
+ * after [i-1][0], First = Devices = members, Capacity their sum): the LD
+ * grows in place, its data stay where they are - no migration, which AMD
+ * would not run on a Volume ("Online Capacity Expansion of a RAID10 and
+ * Volume array fails", ReadMe 9.3.3.00302).  The extent must still be free
+ * and the disk an online RAIDCore disk - mdmon may have begun a rebuild
+ * onto it meanwhile.  Its service area is cleared first with @zero (as
+ * for a new volume, amd_clear_service).  0, or 1 with the packet as it was.
+ */
+static int amd_apply_append(struct amd_super *super,
+			    const struct amd_update_append *u, const void *zero)
+{
+	__u64 id = __le64_to_cpu(u->el.id.id);
+	unsigned long long start = __le64_to_cpu(u->el.allocated.offset);
+	unsigned long long len = __le64_to_cpu(u->el.allocated.size), end;
+	struct amd_disk *d = amd_find_disk(super, id);
+	int p = amd_pd_index(super, id);
+	struct amd_ld *ld;
+	unsigned int at;
+
+	if (u->vol < 0 || u->vol >= super->nvol)
+		return 1;
+	ld = super->vol[u->vol].ld;
+	if (__le64_to_cpu(ld->id.id) != u->id || super->vol[u->vol].link ||
+	    __le32_to_cpu(ld->device_type) != AMD_LDT_VOLUME ||
+	    amd_ld_nel(ld) != u->nel)
+		return 1;
+	if (!d || p < 0 || !amd_pd_usable(super->pd[p], d) ||
+	    amd_ld_has_disk(ld, id) || !amd_extent_sane(&u->el) ||
+	    start + len > amd_pd_capacity(super->pd[p], d->sectors) ||
+	    amd_extent_overlap(super, id, start, len, &end) ||
+	    amd_clear_element(super, &u->el, zero) != 0)
+		return 1;
+	at = (char *)(amd_ld_elements(ld) + u->nel) - (char *)super->packet;
+	ld->first_count = __cpu_to_le32(u->nel + 1);
+	ld->devices = __cpu_to_le32(u->nel + 1);
+	ld->capacity = __cpu_to_le64(__le64_to_cpu(ld->capacity) +
+				     __le64_to_cpu(u->el.user_data.size));
+	ld->packet_size = __cpu_to_le32(__le32_to_cpu(ld->packet_size) +
+					sizeof(u->el));
+	if (amd_insert_ld(super, at, &u->el, sizeof(u->el)) != 0) {
+		ld->first_count = __cpu_to_le32(u->nel);
+		ld->devices = __cpu_to_le32(u->nel);
+		ld->capacity = __cpu_to_le64(__le64_to_cpu(ld->capacity) -
+					     __le64_to_cpu(u->el.user_data.size));
+		ld->packet_size = __cpu_to_le32(__le32_to_cpu(ld->packet_size) -
+						sizeof(u->el));
+		return 1;
+	}
+	/* a member now, no global spare: as for a new volume (amd_take_spares) */
+	amd_drop_global(super, id);
+	super->config_dirty = 1;
+	return 0;
+}
+
+/* amd_mdmon_recorded of --grow --add: the Volume has the new member */
+static int amd_append_recorded(struct amd_super *super, const void *arg)
+{
+	const struct amd_update_append *u = arg;
+	const struct amd_vol *v = amd_vol_by_id(super, u->id);
+
+	return v && v->nel == u->nel + 1 &&
+	       v->el[u->nel].id.id == u->el.id.id &&
+	       v->el[u->nel].allocated.offset == u->el.allocated.offset;
+}
+
+/*
+ * The member mdadm --grow --add gives Volume @v (@vol, as mdadm read it)
+ * on disk @devname (@d): a disk of the container, in no element of the
+ * Volume yet, its largest free extent - as the AMD core gives each disk of
+ * a Volume made at the largest size (rcblob RC_AllocateSpace for a Volume
+ * falls back to the disk's largest extent; amd_new_elements).  0, or -1
+ * with the reason said.
+ */
+static int amd_append_layout(struct supertype *st, int vol,
+			     struct amd_disk *d, char *devname,
+			     struct amd_update_append *u)
+{
+	struct amd_super *super = st->sb;
+	struct amd_vol *v = &super->vol[vol];
+	int p = d ? amd_pd_index(super, d->device_id) : -1;
+	struct amd_disk *dd = NULL;
+	unsigned long long room;
+
+	if (p < 0) {
+		pr_err("%s is not a disk of the container: add it first (mdadm /dev/%s --add %s)\n",
+		       devname, st->container_devnm, devname);
+		return -1;
+	}
+	if (amd_in_volume(v, d->device_id)) {
+		pr_err("%s is a member of subarray-%d already\n", devname, vol);
+		return -1;
+	}
+	room = amd_disk_room(super, super->pd[p], &dd);
+	memset(u, 0, sizeof(*u));
+	if (!room || !amd_place_element(super, d, p, room, &u->el)) {
+		pr_err("%s cannot take a member: %s\n", devname,
+		       amd_no_room(super, super->pd[p]));
+		return -1;
+	}
+	u->type = AMD_UPDATE_APPEND;
+	u->vol = vol;
+	u->id = __le64_to_cpu(v->ld->id.id);
+	u->nel = v->nel;
+	return 0;
+}
+
+/*
+ * ... without mdmon: written here, so the caller hears if it failed
+ * (amd_write_changed) - as update_subarray_amd writes.
+ */
+static int amd_append_here(struct amd_super *super,
+			   const struct amd_update_append *u)
+{
+	void *zero;
+	int rv;
+
+	if (amd_config_changed(super)) {
+		pr_err("the AMD RAID configuration changed since it was read (another mdadm?): nothing written, try again\n");
+		return 1;
+	}
+	super->legacy_checked = 1;
+	if (amd_packet_reserve(super, sizeof(u->el)) != 0)
+		return 1;
+	amd_reparse(super);
+	zero = amd_alloc(AMD_SERVICE_BYTES);
+	rv = !zero || amd_apply_append(super, u, zero) != 0;
+	free(zero);
+	if (rv) {
+		pr_err("cannot record the new member of subarray-%d\n", u->vol);
+		return 1;
+	}
+	/* a Legacy record the BIOS broke goes out fixed, as with -C */
+	amd_repair_legacy(super, 1);
+	return amd_write_changed(super);
+}
+
+/*
+ * update_super UOPT_SPEC_LINEAR_GROW_NEW (Grow.c, mdadm --grow --add of
+ * an AMD Volume): record disk @info->disk as the next member of volume
+ * @info->container_member - through mdmon if it runs for the container
+ * (the configuration is its own then), else written here - and clear the
+ * global spare role in its label, as for a new volume (amd_label_members).
+ * md takes the member as Grow.c assembles the array again: md grows no
+ * running linear array of external metadata.  A crash before that leaves
+ * the Volume recorded larger, and assembled so the next time: the old
+ * members keep their data and place, AMD reads the new one as it is.
+ */
+static int amd_grow_volume(struct supertype *st, struct mdinfo *info,
+			   char *devname, int verbose)
+{
+	struct amd_super *super = st->sb;
+	int vol = info->container_member;
+	struct amd_update_append u;
+	struct amd_disk *d;
+	struct amd_vol *v;
+	char dev[32];
+	int rv;
+
+	if (vol < 0 || vol >= super->nvol)
+		return 1;
+	v = &super->vol[vol];
+	snprintf(dev, sizeof(dev), "subarray-%d", vol);
+	if (__le32_to_cpu(v->ld->device_type) != AMD_LDT_VOLUME) {
+		pr_err("%s is not an AMD Volume\n", dev);
+		return 1;
+	}
+	if (!amd_vol_whole(super, v, dev) ||
+	    !amd_disk_limit(st, v->nel + 1, verbose > 0))
+		return 1;
+	d = amd_devt_disk(super, info->disk.major, info->disk.minor);
+	if (amd_append_layout(st, vol, d, devname, &u) != 0)
+		return 1;
+
+	if (st->update_tail) {
+		struct amd_update_append *m = xmalloc(sizeof(*m));
+
+		*m = u;
+		append_metadata_update(st, m, sizeof(*m));
+		rv = amd_mdmon_recorded(st, amd_append_recorded, &u);
+		if (rv > 0)
+			pr_err("mdmon did not record %s in %s: the configuration changed meanwhile, or md is rebuilding onto the disk (see dmesg)\n",
+			       devname, dev);
+	} else {
+		rv = amd_append_here(super, &u);
+	}
+	if (rv)
+		return 1;
+	if (amd_label_spare(d->fd, d->device_id, 0) != 0)
+		pr_err("%s: cannot write its label: the BIOS will take it for a global spare again\n",
+		       devname);
+	if (verbose >= 0)
+		pr_err("%s: %s is its member %d, %llu MiB more; the data stay where they are\n",
+		       dev, devname, u.nel,
+		       (unsigned long long)__le64_to_cpu(u.el.user_data.size) /
+		       AMD_MIB);
 	return 0;
 }
 
@@ -12212,11 +14757,12 @@ static unsigned long long amd_reshape_window(struct mdinfo *sra,
  * units of manage_reshape_amd.  Below the region md writes nothing: the
  * new layout of what it moves lies 0x4800 sectors above the old.
  * Stopped (SIGTERM), as the other way: the region in work finished,
- * logged at its end.  1 if md has moved it all.
+ * logged at its end; so is the array gone, as the other way (@members).
+ * 1 if md has moved it all.
  */
 static int amd_reshape_up(struct supertype *st, struct mdinfo *sra,
 			  struct amd_vol *v, unsigned long long end,
-			  unsigned long long unit, int fd)
+			  unsigned long long unit, int fd, int *members)
 {
 	unsigned long long protect = amd_protect_size(v);
 	unsigned long long cap = __le64_to_cpu(v->link->capacity);
@@ -12231,14 +14777,18 @@ static int amd_reshape_up(struct supertype *st, struct mdinfo *sra,
 	 */
 	while (ok && mark > 0) {
 		next = (min(mark, cap) - 1) / protect * protect;
+		/* the array gone meanwhile: as manage_reshape_amd */
 		ok = amd_reshape_flush(st, v) == 0 &&
+		     sysfs_members_still_in(members) &&
 		     amd_reshape_log(st, sra, v, mark) == 0 &&
+		     sysfs_members_still_in(members) &&
 		     sysfs_set_num(sra, NULL, "suspend_lo", next) == 0 &&
 		     sysfs_set_num(sra, NULL, "suspend_hi", mark) == 0 &&
 		     sysfs_set_num(sra, NULL, "sync_max",
 				   (end - next) / unit) == 0 &&
 		     amd_reshape_wait(sra, fd, (end - next) / unit,
-				      unit == 1) == 0;
+				      unit == 1) == 0 &&
+		     sysfs_members_still_in(members);
 		if (ok)
 			mark = next;
 		if (sigterm && mark > 0) {
@@ -12312,7 +14862,7 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
 	end = sra->component_size * data;
 	/*
 	 * From the log on the disks, as md after assembly
-	 * (amd_reshape_content), or 0: below it the source of the data is
+	 * (amd_reshape_mark), or 0: below it the source of the data is
 	 * overwritten already, and above it the region md is in is not moved
 	 * all yet.  Not from Grow.c's mark: going on with a reshape md runs
 	 * already (mdadm-grow-continue@, started by udev as md came back
@@ -12321,16 +14871,17 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
 	 * end of a region md may not have reached.  Logged there, the rest of
 	 * that region would never be moved.
 	 */
-	mark = amd_tlog_scan(super, v, v->link, AMD_TRANSFORM_NORMAL, 1);
+	mark = amd_reshape_mark(super, v);
 	fd = sysfs_get_fd(sra, NULL, "sync_completed");
 	if (!is_fd_valid(fd))
 		return 0;
-	/* data moving down: regions in whole stripes of both already */
+	/* data moving down: regions in stripes of both (amd_move_size) */
 	common = amd_data_gap(amd_ld_elements(v->ld), AMD_MIB) ?
 		 amd_common_stripe(v->ld, v->link) : 1;
 	held = amd_reshape_window(sra, mark);
 	if (amd_data_up(v->ld, v->link)) {
-		ok = amd_reshape_up(st, sra, v, end, unit, fd);
+		ok = amd_reshape_up(st, sra, v, end, unit, fd,
+				    reshape->members);
 		mark = end;
 	}
 	while (ok && mark < end) {
@@ -12355,8 +14906,16 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
 			v->region.size = held - v->region.start;
 			v->region.step = min(v->region.step, v->region.size);
 		}
+		/*
+		 * The flushes - of the disks, of the log (amd_tlog_write) -
+		 * may take long, or the manager be stopped in them: the array
+		 * gone meanwhile, maybe assembled again, the log on its disks
+		 * and md's limits are another manager's (as below).
+		 */
 		ok = amd_reshape_flush(st, v) == 0 &&
-		     amd_reshape_log(st, sra, v, mark) == 0;
+		     sysfs_members_still_in(reshape->members) &&
+		     amd_reshape_log(st, sra, v, mark) == 0 &&
+		     sysfs_members_still_in(reshape->members);
 		if (!ok)
 			break;
 		/*
@@ -12380,9 +14939,16 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
 			v->log_phase = AMD_TFLAGS_DATA_LOGGED;
 			ok = ok && amd_reshape_log(st, sra, v, mark) == 0;
 		}
+		/*
+		 * The array gone as md went on - stopped, maybe assembled
+		 * again under its name (Grow.c reshape_array_replaced()) -, the
+		 * log and md's limits here are another manager's.
+		 */
 		ok = ok &&
+		     sysfs_members_still_in(reshape->members) &&
 		     sysfs_set_num(sra, NULL, "sync_max", next / unit) == 0 &&
-		     amd_reshape_wait(sra, fd, next / unit, unit == 1) == 0;
+		     amd_reshape_wait(sra, fd, next / unit, unit == 1) == 0 &&
+		     sysfs_members_still_in(reshape->members);
 		if (ok)
 			mark = next;
 		if (sigterm && mark < end) {
@@ -12413,6 +14979,8 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
 	if (i == 300)
 		pr_err("%s: mdmon has not recorded the end of the AMD migration\n",
 		       sra->sys_name);
+	if (!sysfs_members_still_in(reshape->members))
+		return 0;
 	sysfs_set_num(sra, NULL, "suspend_lo", 0x7FFFFFFFFFFFFFFFULL);
 	sysfs_set_num(sra, NULL, "suspend_hi", 0);
 	sysfs_set_num(sra, NULL, "suspend_lo", 0);
@@ -12589,14 +15157,15 @@ static int amd_migration_fits(struct amd_super *super, struct amd_vol *v,
  * as the AMD driver writes the start before it copies (rcblob
  * RC_StartTransform): the log, then the two LDs.  A RAID0's elements the
  * RAID10 or the RAID0 of more disks keeps are marked so in it
- * (AMD_ELEMENT_MATCHED).  For a RAID0 md is to take over as a RAID10,
+ * (AMD_ELEMENT_MATCHED) - not a RAIDABLE's, rcraid 9.3.3-00302 leaves it 0
+ * (dumps/2026-11-23-q26r0).  For a RAID0 md is to take over as a RAID10,
  * managemon then gives it the spares (amd_activate_mirrors).
  * Its cancel - Grow.c could not set md to the new size - drops the LD it was
  * to make, as the AMD driver drops a migration the user cancels (rcblob
  * RC_RemoveTransformUpdateDriver; amd_set_disk for a RAIDABLE's): the
  * volume as it was, LastOperation NORMAL, FAILED.  So does the cancel of a
- * RAID0's migration onto more disks md runs the RAID0 as it was for
- * (amd_reshape_disks): not one md reshapes, mdmon would have it.
+ * RAID0's (or RAIDABLE's) migration onto more disks md runs the volume as
+ * it was for (amd_reshape_disks): not one md reshapes, mdmon would have it.
  */
 static void amd_migrate_update(struct supertype *st,
 			       const struct amd_update_migrate *u,
@@ -12619,7 +15188,7 @@ static void amd_migrate_update(struct supertype *st,
 	}
 	v = &super->vol[u->vol];
 	if (u->cancel && v->grow == AMD_GROW_RESHAPE) {
-		if (amd_ld_raid0(v->ld) && !amd_vol_array(st, u->vol))
+		if (amd_ld_raid0_source(v->ld) && !amd_vol_array(st, u->vol))
 			amd_reshape_dropped(super, u->vol);
 		return;
 	}
@@ -12681,16 +15250,30 @@ static void amd_migrate_update(struct supertype *st,
 /*
  * mdadm --update-subarray: the AMD driver's cache policy of a volume (LD
  * Cache: read-ahead, write back - what the menu and RAIDXpert2 set, used by
- * the Windows driver; md has no such cache) or its name (DevicePrivate).
+ * the Windows driver; md has no such cache), its Attribute bits (hidden,
+ * background scan), its name (DevicePrivate) or the mirror it is read from
+ * (PreferReadElement, amd_write_mostly).
  */
 struct amd_update_subarray {
 	int type;
 	int vol;
 	__u64 id;
 	__u32 cache_set, cache_clear;
+	__u32 attr_set, attr_clear;
 	int rename;
 	char name[32];
+	__u32 prefer;		/* 1 + PreferReadElement to set, 0: as it is */
 };
+
+/*
+ * The AMD driver changes PreferReadElement only of a volume with no
+ * transform (rcblob RC_SetPreferElement @001666c0: DEVICE_IS_BUSY): not
+ * while it is initialized, rebuilt, checked or migrated.
+ */
+static int amd_vol_transforming(const struct amd_vol *v)
+{
+	return v->link || v->ld->transform_type;
+}
 
 static int amd_apply_subarray(struct amd_super *super,
 			      const struct amd_update_subarray *u)
@@ -12703,15 +15286,22 @@ static int amd_apply_subarray(struct amd_super *super,
 		return 1;
 	ld[0] = super->vol[u->vol].ld;
 	ld[1] = super->vol[u->vol].link;	/* the copy a transform keeps */
+	if (u->prefer && amd_vol_transforming(&super->vol[u->vol]))
+		return 2;
 	for (i = 0; i < 2; i++) {
 		if (!ld[i])
 			continue;
 		ld[i]->cache = __cpu_to_le32((__le32_to_cpu(ld[i]->cache) &
 					      ~u->cache_clear) | u->cache_set);
+		ld[i]->attribute =
+			__cpu_to_le32((__le32_to_cpu(ld[i]->attribute) &
+				       ~u->attr_clear) | u->attr_set);
 		if (u->rename) {
 			memset(ld[i]->name, 0, sizeof(ld[i]->name));
 			memcpy(ld[i]->name, u->name, sizeof(ld[i]->name) - 1);
 		}
+		if (u->prefer)
+			ld[i]->prefer_read_element = __cpu_to_le32(u->prefer - 1);
 	}
 	super->config_dirty = 1;
 	return 0;
@@ -12722,15 +15312,102 @@ static int amd_subarray_recorded(struct amd_super *super, const void *arg)
 {
 	const struct amd_update_subarray *u = arg;
 	const struct amd_vol *v = amd_vol_by_id(super, u->id);
-	__u32 cache;
+	__u32 cache, attr;
 
 	if (!v)
 		return 0;
 	cache = __le32_to_cpu(v->ld->cache);
+	attr = __le32_to_cpu(v->ld->attribute);
 	return (cache & u->cache_set) == u->cache_set &&
 	       !(cache & u->cache_clear) &&
+	       (attr & u->attr_set) == u->attr_set && !(attr & u->attr_clear) &&
 	       (!u->rename ||
-		memcmp(v->ld->name, u->name, sizeof(v->ld->name)) == 0);
+		memcmp(v->ld->name, u->name, sizeof(v->ld->name)) == 0) &&
+	       (!u->prefer ||
+		__le32_to_cpu(v->ld->prefer_read_element) == u->prefer - 1);
+}
+
+/*
+ * --update=prefer-read-0 / -1 / no-prefer-read of volume @vol: the AMD
+ * drivers read every mirror pair from its first or second member, or from
+ * any.  1 + PreferReadElement for amd_update_subarray, 0 if refused.
+ */
+static __u32 amd_prefer_update(struct amd_super *super, int vol,
+			       enum update_opt update)
+{
+	struct amd_vol *v = &super->vol[vol];
+	__u32 n = update == UOPT_NO_PREFER_READ ? 0 :
+		  1 + (update == UOPT_PREFER_READ_1);
+
+	if (n && ((v->level != 1 && v->level != 10) ||
+		  n > __le32_to_cpu(v->ld->second_count))) {
+		pr_err("subarray-%d has no mirror %u to read from: only an AMD RAID1 or RAID10 has\n",
+		       vol, n - 1);
+		return 0;
+	}
+	if (amd_vol_transforming(v)) {
+		pr_err("subarray-%d: AMD changes the mirror it reads from only with no task running (it is initialized, rebuilt, checked or migrated now): try again when it ends\n",
+		       vol);
+		return 0;
+	}
+	return 1 + n;
+}
+
+/*
+ * md reads running volume @vol (if it runs) as the AMD driver does: its
+ * members write-mostly as amd_write_mostly says, md takes that on the fly
+ * (dev-N/state, Documentation/admin-guide/md.rst).
+ */
+static int amd_md_write_mostly(struct supertype *st, int vol)
+{
+	struct amd_vol *v = &((struct amd_super *)st->sb)->vol[vol];
+	struct mdinfo *sra, *dev;
+	struct mdstat_ent *e;
+	char sub[16];
+	int rv = 0;
+
+	snprintf(sub, sizeof(sub), "%d", vol);
+	e = mdstat_by_subdev(sub, st->devnm);
+	if (!e)
+		return 0;
+	sra = sysfs_read(-1, e->devnm, GET_DEVS);
+	free_mdstat(e);
+	if (!sra)
+		return 1;
+	for (dev = sra->devs; dev; dev = dev->next) {
+		int wm;
+
+		if (dev->disk.raid_disk < 0)
+			continue;
+		wm = amd_write_mostly(v, dev->disk.raid_disk);
+		rv |= sysfs_set_str(sra, dev, "state",
+				    wm ? "writemostly" : "-writemostly");
+	}
+	sysfs_free(sra);
+	return rv;
+}
+
+/*
+ * mdmon: --update-subarray @u.  Not hidden if it runs (Update_subarray
+ * checked that it did not, but it may have been started since): md cannot
+ * give up a running array the way the AMD driver drops the disk of a
+ * volume it hides.
+ */
+static void amd_subarray_update(struct supertype *st,
+				const struct amd_update_subarray *u)
+{
+	if ((u->attr_set & AMD_ATTR_HIDDEN) && amd_vol_array(st, u->vol)) {
+		amd_kmsg("subarray-%d runs: not hidden", u->vol);
+		return;
+	}
+	switch (amd_apply_subarray(st->sb, u)) {
+	case 1:
+		amd_kmsg("cannot update the volume: it changed meanwhile");
+		break;
+	case 2:
+		amd_kmsg("cannot change the mirror a volume is read from: a task of it runs now");
+		break;
+	}
 }
 
 /*
@@ -12809,6 +15486,18 @@ static int update_subarray_amd(struct supertype *st, char *subarray,
 	case UOPT_NO_WRITE_BACK:
 		u.cache_clear = AMD_CACHE_WRITE_BACK;
 		break;
+	case UOPT_HIDDEN:
+		u.attr_set = AMD_ATTR_HIDDEN;
+		break;
+	case UOPT_NO_HIDDEN:
+		u.attr_clear = AMD_ATTR_HIDDEN;
+		break;
+	case UOPT_BACKGROUND_SCAN:
+		u.attr_set = AMD_ATTR_SCAN;
+		break;
+	case UOPT_NO_BACKGROUND_SCAN:
+		u.attr_clear = AMD_ATTR_SCAN;
+		break;
 	case UOPT_NAME:
 		if (!ident || !amd_name_ok(super, ident->name, vol))
 			return 2;
@@ -12818,6 +15507,13 @@ static int update_subarray_amd(struct supertype *st, char *subarray,
 	case UOPT_BITMAP:
 	case UOPT_NO_BITMAP:
 		return amd_update_mdbm(super, vol, update == UOPT_BITMAP);
+	case UOPT_PREFER_READ_0:
+	case UOPT_PREFER_READ_1:
+	case UOPT_NO_PREFER_READ:
+		u.prefer = amd_prefer_update(super, vol, update);
+		if (!u.prefer)
+			return 2;
+		break;
 	default:
 		pr_err("--update=%s is not supported for an AMD RAID volume\n",
 		       map_num_s(update_options, update));
@@ -12834,14 +15530,25 @@ static int update_subarray_amd(struct supertype *st, char *subarray,
 		if (rv > 0)
 			pr_err("mdmon did not update subarray-%lu (see dmesg)\n",
 			       vol);
-		return rv != 0 ? 2 : 0;
+		if (rv != 0)
+			return 2;
+		/* as mdmon has it now: what md is to read from */
+		if (u.prefer && amd_apply_subarray(super, &u) == 0 &&
+		    amd_md_write_mostly(st, vol) != 0) {
+			pr_err("subarray-%lu: md did not take the write-mostly members\n",
+			       vol);
+			return 2;
+		}
+		return 0;
 	}
 	/* no mdmon: this process writes it */
 	super->legacy_checked = 1;
 	if (amd_apply_subarray(super, &u))
 		return 2;
 	amd_repair_legacy(super, 1);	/* as -C does: see amd_repair_legacy */
-	return amd_write_changed(super);
+	if (amd_write_changed(super) != 0)
+		return 2;
+	return u.prefer && amd_md_write_mostly(st, vol) != 0 ? 2 : 0;
 }
 
 /* Cut @size bytes at offset @at out of the LD section of the packet. */
@@ -13031,6 +15738,7 @@ static void amd_finish_rebuild(struct amd_super *super, int vol)
 	if (d)
 		d->rejoin = 1;
 	v->mon.rebuilding = 0;
+	v->mon.replacing = 0;
 	v->mon.rebuild_done = 0;
 	if (amd_rebuild_grows(v)) {
 		struct amd_element *tel = &amd_link_elements(v)[v->mon.rebuild_slot];
@@ -13597,6 +16305,7 @@ static int amd_sync_rebuilds(struct amd_super *super)
 
 	for (vol = 0; vol < super->nvol && !super->config_dirty; vol++) {
 		struct amd_vol *v = &super->vol[vol];
+		struct amd_disk *d;
 		int rv;
 
 		if (!v->mon.rebuilding || v->mon.rebuild_recorded ||
@@ -13610,8 +16319,19 @@ static int amd_sync_rebuilds(struct amd_super *super)
 		} else if (rv < 0) {
 			v->mon.rebuild_recorded = -1;
 			amd_kmsg("subarray-%d: cannot record its %s onto disk %016llx",
-				 vol, amd_rebuild_grows(v) ? "migration to RAID1" : "rebuild",
+				 vol, v->mon.replacing ? "replacement of a member" :
+				 amd_rebuild_grows(v) ? "migration to RAID1" : "rebuild",
 				 (unsigned long long)__le64_to_cpu(v->mon.rebuild_el.id.id));
+			/*
+			 * A replacement md ended unrecorded would leave the
+			 * member it fails in service in the packet: md is
+			 * to drop the spare instead (amd_fail_log_disks).
+			 */
+			d = amd_find_disk(super, __le64_to_cpu(v->mon.rebuild_el.id.id));
+			if (v->mon.replacing && d) {
+				d->log_failed = 1;
+				v->mon.log_failed = 1;
+			}
 		}
 	}
 	return again;
@@ -13751,6 +16471,24 @@ static void amd_sync_metadata(struct supertype *st)
 		if (super->foreign)
 			super->config_dirty = 1;
 	}
+	/* a disk the AMD driver had of no type is back (amd_retype_pds) */
+	if (super->retyped && super->legacy_checked) {
+		super->retyped = 0;
+		super->config_dirty = 1;
+	}
+	/*
+	 * A copy left out with the generation of the disk taken: the next
+	 * configuration makes it older, for this mdadm as for rcraid
+	 * (amd_copy_replaces; the Windows driver 9.3.3.218 takes the disk on
+	 * the lower port whatever its generation, q26win).  Nothing is written
+	 * to the copy.
+	 */
+	if (super->copy_tie && amd_all_disks_here(super)) {
+		amd_kmsg("disk %016llx: a copy of it is attached, not used; the configuration is written again, the copy is older from now on",
+			 (unsigned long long)super->copy_tie);
+		super->copy_tie = 0;
+		super->config_dirty = 1;
+	}
 	amd_flush_config(st);
 	amd_sync_ended_logs(super);
 	again = amd_sync_rebuilds(super);
@@ -13769,6 +16507,7 @@ struct amd_update_spare {
 	int vol;
 	int slot;
 	int recorded;		/* a RESTORE_SEGMENTS in the packet goes on */
+	int replace;		/* md replaces the slot's member (mdadm --replace) */
 	__u32 features;		/* PD Features of the disk (amd_rebuild_pd) */
 	struct amd_element el;
 };
@@ -13780,11 +16519,16 @@ static const unsigned int amd_update_size[] = {
 	[AMD_UPDATE_REMOVE]	= sizeof(struct amd_update_disk),
 	[AMD_UPDATE_ADD]	= sizeof(struct amd_update_disk),
 	[AMD_UPDATE_ATTACH]	= sizeof(struct amd_update_attach),
-	[AMD_UPDATE_KILL]	= sizeof(struct amd_update_disk),
+	[AMD_UPDATE_KILL]	= sizeof(struct amd_update_kill),
 	[AMD_UPDATE_SUBARRAY]	= sizeof(struct amd_update_subarray),
 	[AMD_UPDATE_ROLE]	= sizeof(struct amd_update_role),
 	[AMD_UPDATE_GROW]	= sizeof(struct amd_update_disk),
 	[AMD_UPDATE_MIGRATE]	= sizeof(struct amd_update_migrate),
+	[AMD_UPDATE_FORGET]	= sizeof(struct amd_update_disk),
+	[AMD_UPDATE_TAKEOVER]	= sizeof(struct amd_update_disk),
+	[AMD_UPDATE_RECOVER]	= sizeof(struct amd_update_recover),
+	[AMD_UPDATE_WITH]	= sizeof(struct amd_update_with),
+	[AMD_UPDATE_APPEND]	= sizeof(struct amd_update_append),
 };
 
 /*
@@ -13811,7 +16555,8 @@ static int amd_update_type(const struct metadata_update *update)
 
 /*
  * The updates mdadm sends (--create, --add, --kill-subarray,
- * --update-subarray, spare roles, --grow); mdmon makes the others itself.
+ * --update-subarray, spare roles, --grow, --zero-superblock, -A --force);
+ * mdmon makes the others itself.
  */
 static int amd_prepare_update(struct supertype *st,
 			      struct metadata_update *update)
@@ -13820,6 +16565,7 @@ static int amd_prepare_update(struct supertype *st,
 		return 0;
 	switch (amd_update_type(update)) {
 	case AMD_UPDATE_CREATE:
+	case AMD_UPDATE_APPEND:
 		/* the monitor allocates nothing (amd_mm_room): zeroes to clear with */
 		update->space = amd_alloc(AMD_SERVICE_BYTES);
 		break;
@@ -13828,10 +16574,17 @@ static int amd_prepare_update(struct supertype *st,
 		update->space = xcalloc(1, sizeof(struct amd_disk));
 		break;
 	case AMD_UPDATE_KILL:
+		if (!amd_kill_valid((struct amd_update_kill *)update->buf))
+			return 0;
+		break;
 	case AMD_UPDATE_SUBARRAY:
 	case AMD_UPDATE_ROLE:
 	case AMD_UPDATE_GROW:
 	case AMD_UPDATE_MIGRATE:
+	case AMD_UPDATE_FORGET:
+	case AMD_UPDATE_TAKEOVER:
+	case AMD_UPDATE_RECOVER:
+	case AMD_UPDATE_WITH:
 		break;
 	default:
 		return 0;
@@ -13938,6 +16691,16 @@ static int amd_md_took(struct active_array *a, int slot)
 	return access(path, F_OK) == 0;
 }
 
+/* md runs disk @d in @a: the array is one of the disk's holders */
+static int amd_md_holds_disk(struct active_array *a, const struct amd_disk *d)
+{
+	char path[96];
+
+	snprintf(path, sizeof(path), "/sys/dev/block/%d:%d/holders/%s",
+		 d->major, d->minor, a->info.sys_name);
+	return access(path, F_OK) == 0;
+}
+
 static void amd_spare_update(struct supertype *st,
 			     const struct amd_update_spare *u)
 {
@@ -13952,6 +16715,7 @@ static void amd_spare_update(struct supertype *st,
 	if (v->mon.rebuilding || u->slot < 0 || !amd_md_slot(v, u->slot))
 		return;
 	a = amd_vol_array(st, u->vol);
+	d = amd_find_disk(super, __le64_to_cpu(u->el.id.id));
 	/*
 	 * Recorded without the disk in md, the rebuild would never end
 	 * (set_disk comes for md's devices only), and while it runs no other
@@ -13960,9 +16724,10 @@ static void amd_spare_update(struct supertype *st,
 	 * ends the recovery it was told to run (managemon.c), the monitor has
 	 * managemon look for a spare again.  No array to ask: open_new's, not
 	 * on the list yet, which found the disk in md (amd_unrecorded_rebuild).
+	 * A replacement shares the slot with the member: the disk itself.
 	 */
-	if (a && !amd_md_took(a, u->slot)) {
-		d = amd_find_disk(super, __le64_to_cpu(u->el.id.id));
+	if (a && !(u->replace ? d && amd_md_holds_disk(a, d) :
+				amd_md_took(a, u->slot))) {
 		if (d)
 			amd_md_failed(super, d);
 		amd_kmsg("subarray-%d: md did not take disk %016llx for member %d: no rebuild onto it",
@@ -13976,12 +16741,24 @@ static void amd_spare_update(struct supertype *st,
 	 * the monitor looked at the volume, amd_mark_missing), it does now.
 	 * A rebuild recorded with the member in service in both LD copies is
 	 * no rebuild to the next assembly: the target, half copied, in sync.
+	 * So is a replacement: the AMD driver has none in place - its own
+	 * Transform onto another disk moves the data of every member (rcadm
+	 * -T under rcraid 9.3.3-00302, q26repl), and a migration that keeps
+	 * them in place it takes as one with nothing to copy, the LD as large
+	 * and of the same type and disks (q26repl: TransformFlags 0x2000000,
+	 * "transform task has completed" as it loaded, the spare not copied).
+	 * Its rebuild it goes on with.  md keeps the member in sync all the
+	 * same, until the spare is (amd_replace_step).
 	 */
 	if (u->slot < v->nel && amd_slot_usable(v, u->slot) &&
 	    amd_fail_element(super, v, u->slot, AMD_ELEMENT_OFFLINE))
-		amd_kmsg("subarray-%d: member %d is rebuilt, recorded as offline first",
+		amd_kmsg(u->replace ?
+			 "subarray-%d: member %d is replaced, recorded as a rebuild: offline first" :
+			 "subarray-%d: member %d is rebuilt, recorded as offline first",
 			 u->vol, u->slot);
 	v->mon.rebuilding = 1;
+	v->mon.replacing = u->replace;
+	v->mon.with_spare = 0;	/* --with is for the next replacement only */
 	v->mon.rebuild_slot = u->slot;
 	v->mon.rebuild_done = 0;
 	v->mon.rebuild_el = u->el;
@@ -14001,6 +16778,147 @@ static void amd_spare_update(struct supertype *st,
 	if (a)
 		amd_rebuild_ended_unseen(a, v);
 	dprintf("array %d rebuilds member %d\n", u->vol, u->slot);
+}
+
+/* disk @id has an element failed in a volume other than @vol */
+static int amd_failed_elsewhere(struct amd_super *super, __u64 id, int vol)
+{
+	int n, i;
+
+	for (n = 0; n < super->nvol; n++)
+		for (i = 0; n != vol && i < super->vol[n].nel; i++)
+			if (__le64_to_cpu(super->vol[n].el[i].id.id) == id &&
+			    amd_slot_failed(&super->vol[n], i))
+				return 1;
+	return 0;
+}
+
+/*
+ * RAID10 N x 2 @vol becomes the RAID0 N x 1 of member [i][@kept bit] of
+ * each mirror, in place - the monitor allocates nothing (amd_mm_room): as
+ * the menu writes a RAID0 (amd_new_ld_state: NORMAL, no transform, no
+ * bitmap), its members where they were, their flags 0 (amd_new_elements),
+ * no dedicated spares - the menu gives them to RAID1, 5, 10 and 50 only
+ * (RAIDCoreDxe FUN_00013200) -, the capacity and the chunk the same.  The
+ * disks of the mirrors are free disks then.
+ */
+static void amd_ld_to_raid0(struct amd_super *super, int vol, __u64 kept)
+{
+	struct amd_ld *ld = super->vol[vol].ld;
+	struct amd_element *el = amd_ld_elements(ld);
+	unsigned int at = (char *)ld - (char *)super->packet;
+	unsigned int old = amd_ld_size(ld), size;
+	int n = __le32_to_cpu(ld->first_count), i;
+
+	/* [i] from [2i] or [2i + 1]: from past where it is written */
+	for (i = 0; i < n; i++) {
+		el[i] = el[2 * i + ((kept >> (2 * i + 1)) & 1)];
+		el[i].flags = 0;
+	}
+	memmove(&el[n], &el[2 * n],
+		sizeof(struct amd_dev_id) * __le32_to_cpu(ld->parent_count));
+	ld->second_count = __cpu_to_le32(1);
+	ld->devices = __cpu_to_le32(n);
+	ld->spare_count = 0;
+	ld->state = __cpu_to_le32(AMD_LD_STATE_NORMAL);
+	ld->transform_type = 0;
+	amd_ld_clear_transform(ld);
+	ld->attribute = 0;
+	ld->generation = __cpu_to_le64(super->generation);
+	size = amd_ld_size(ld);
+	ld->packet_size = __cpu_to_le32(size);
+	amd_cut_ld(super, at + size, old - size);
+	amd_trim_packet(super);
+	amd_reparse(super);
+	super->config_dirty = 1;
+}
+
+/*
+ * TAKEOVER (monitor): md runs RAID10 @u->major with one member of each
+ * mirror now (Grow.c has taken the others out, and pinged us since): the
+ * RAID0 of those.  md says which - the failures of the others may not be
+ * recorded yet -, and a mirror that md runs both members of, or none, is
+ * refused (in the log; md becomes a RAID0 all the same, and assembled
+ * again the volume is the RAID10 with the members md has given up failed).
+ * The disks of the members md gave up are not failing: mdadm asked with
+ * all in service (amd_grow_ready).  They take configurations on, as free
+ * disks, unless failed in another volume (amd_md_failed).  md raid0 is
+ * none mdmon runs: managemon lets the array go (manage_member).
+ */
+static void amd_takeover_update(struct supertype *st,
+				const struct amd_update_disk *u)
+{
+	struct amd_super *super = st->sb;
+	struct active_array *a = amd_vol_array(st, u->major);
+	struct amd_vol *v;
+	__u64 kept = 0;
+	int i, j, n;
+
+	if (u->major < 0 || u->major >= super->nvol ||
+	    __le64_to_cpu(super->vol[u->major].ld->id.id) != u->id || !a) {
+		amd_kmsg("cannot record subarray-%d as a RAID0: the volume changed meanwhile",
+			 u->major);
+		return;
+	}
+	v = &super->vol[u->major];
+	n = v->nel / 2;
+	if (v->level != 10 || v->link || v->nel > 64 ||
+	    __le32_to_cpu(v->ld->second_count) != 2 ||
+	    __le32_to_cpu(v->ld->element_offset) != sizeof(*v->ld)) {
+		amd_kmsg("cannot record subarray-%d as a RAID0: it is no RAID10 at rest",
+			 u->major);
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		int runs = 0;
+
+		for (j = 2 * i; j < 2 * i + 2; j++) {
+			struct amd_disk *d = amd_find_disk(super,
+					__le64_to_cpu(v->el[j].id.id));
+
+			if (d && amd_element_usable(&v->el[j]) &&
+			    amd_md_runs(a, j, d)) {
+				kept |= 1ULL << j;
+				runs++;
+			}
+		}
+		if (runs != 1) {
+			amd_kmsg("cannot record subarray-%d as a RAID0: md runs %d members of mirror %d",
+				 u->major, runs, i);
+			return;
+		}
+	}
+	for (j = 0; j < v->nel; j++) {
+		__u64 id = __le64_to_cpu(v->el[j].id.id);
+		struct amd_disk *d = amd_find_disk(super, id);
+
+		if (!(kept >> j & 1) && d &&
+		    !amd_failed_elsewhere(super, id, u->major)) {
+			d->md_failed = 0;
+			d->spare_failed = 0;
+		}
+	}
+	amd_ld_to_raid0(super, u->major, kept);
+	dprintf("array %d is a RAID0 of %d\n", u->major, n);
+}
+
+/*
+ * WITH (monitor): mdadm --replace --with named the disk to replace a member
+ * with, before it asks md for the replacement; managemon takes it when md
+ * asks for a spare (amd_replace_with).
+ */
+static void amd_with_update(struct amd_super *super,
+			    const struct amd_update_with *u)
+{
+	struct amd_vol *v = amd_vol_by_id(super, u->vol_id);
+
+	if (!v) {
+		amd_kmsg("subarray-%d: cannot take disk %016llx for the replacement: the volume changed meanwhile",
+			 u->vol, (unsigned long long)u->spare);
+		return;
+	}
+	v->mon.with_member = u->member;
+	v->mon.with_spare = u->spare;
 }
 
 static void amd_process_update(struct supertype *st,
@@ -14032,8 +16950,7 @@ static void amd_process_update(struct supertype *st,
 		amd_kill_volume(st, buf);
 		break;
 	case AMD_UPDATE_SUBARRAY:
-		if (amd_apply_subarray(super, buf))
-			amd_kmsg("cannot update the volume: it changed meanwhile");
+		amd_subarray_update(st, buf);
 		break;
 	case AMD_UPDATE_ROLE:
 		amd_apply_role(super, buf);
@@ -14046,6 +16963,22 @@ static void amd_process_update(struct supertype *st,
 		break;
 	case AMD_UPDATE_MIGRATE:
 		amd_migrate_update(st, buf, update->len);
+		break;
+	case AMD_UPDATE_FORGET:
+		amd_forget_pd(super, ((const struct amd_update_disk *)buf)->id);
+		break;
+	case AMD_UPDATE_TAKEOVER:
+		amd_takeover_update(st, buf);
+		break;
+	case AMD_UPDATE_RECOVER:
+		amd_recover_update(st, buf);
+		break;
+	case AMD_UPDATE_WITH:
+		amd_with_update(super, buf);
+		break;
+	case AMD_UPDATE_APPEND:
+		if (amd_apply_append(super, buf, update->space))
+			amd_kmsg("cannot add a member to the Volume: it or the disk changed meanwhile");
 		break;
 	}
 }
@@ -14335,6 +17268,30 @@ static const struct amd_element *amd_spare_model(const struct amd_vol *v)
 }
 
 /*
+ * Disk @id if @v can be rebuilt onto it (amd_spare_disk) and it has room
+ * for the element, shaped after the first member in service: the element
+ * into @el (amd_spare_extent).  Else NULL.
+ */
+static struct amd_disk *amd_spare_fits(struct amd_super *super,
+				       struct amd_vol *v, __u64 id,
+				       struct amd_element *el)
+{
+	const struct amd_element *model = amd_spare_model(v);
+	int p = amd_pd_index(super, id);
+	struct amd_disk *d;
+
+	if (!model || p < 0)
+		return NULL;
+	d = amd_spare_disk(super, v, id);
+	if (!d || amd_spare_extent(super, super->pd[p], d, model,
+				   __le64_to_cpu(model->allocated.size),
+				   __le64_to_cpu(model->user_data.offset) -
+				   __le64_to_cpu(model->allocated.offset), el) != 0)
+		return NULL;
+	return d;
+}
+
+/*
  * A spare of the container for @v and the extent on it, the way the AMD
  * driver finds one (rcblob RC_CreateTransformDevice with a global spare,
  * RC_AllocateSpace): a RAIDCore disk with SpareInfo 0x100 that is not in the
@@ -14348,16 +17305,8 @@ static struct amd_disk *amd_free_spare(struct amd_super *super,
 				       struct amd_element *el)
 {
 	const struct amd_dev_id *sp = amd_ld_spares(v->ld);
-	const struct amd_element *model = amd_spare_model(v);
-	unsigned long long size, gap;
 	struct amd_disk *d;
 	int i;
-
-	if (!model)
-		return NULL;
-	size = __le64_to_cpu(model->allocated.size);
-	gap = __le64_to_cpu(model->user_data.offset) -
-	      __le64_to_cpu(model->allocated.offset);
 
 	/*
 	 * The volume's own dedicated spares first, in the order of its list,
@@ -14371,13 +17320,12 @@ static struct amd_disk *amd_free_spare(struct amd_super *super,
 	 * seen, both with 0x8.
 	 */
 	for (i = 0; i < (int)__le32_to_cpu(v->ld->spare_count); i++) {
-		int p = amd_pd_index(super, __le64_to_cpu(sp[i].id));
+		__u64 id = __le64_to_cpu(sp[i].id);
 
-		if (p < 0 || (taken && amd_ld_has_disk(taken, __le64_to_cpu(sp[i].id))))
+		if (taken && amd_ld_has_disk(taken, id))
 			continue;
-		d = amd_spare_disk(super, v, __le64_to_cpu(sp[i].id));
-		if (d && amd_spare_extent(super, super->pd[p], d, model,
-					  size, gap, el) == 0)
+		d = amd_spare_fits(super, v, id, el);
+		if (d)
 			return d;
 	}
 
@@ -14389,10 +17337,8 @@ static struct amd_disk *amd_free_spare(struct amd_super *super,
 		    amd_dedicated_owner(super, id) >= 0 ||
 		    (taken && amd_ld_has_disk(taken, id)))
 			continue;
-		d = amd_spare_disk(super, v, id);
-		if (!d)
-			continue;
-		if (amd_spare_extent(super, pd, d, model, size, gap, el) == 0)
+		d = amd_spare_fits(super, v, id, el);
+		if (d)
 			return d;
 	}
 	return NULL;
@@ -14420,12 +17366,146 @@ static struct amd_disk *amd_find_spare(struct amd_super *super,
 }
 
 /*
+ * The sectors the elements of RAID1, RAID10 and RAID5 volumes take on disk
+ * @id: what a spare taking its place is to hold.  RAID0, Volume and RAIDABLE
+ * take no spare (amd_activate_spare).
+ */
+static unsigned long long amd_redundant_on_disk(const struct amd_super *super,
+						__u64 id)
+{
+	unsigned long long sum = 0;
+	int vol, i;
+
+	for (vol = 0; vol < super->nvol; vol++) {
+		const struct amd_vol *v = &super->vol[vol];
+
+		if (v->single || (v->level != 1 && v->level != 10 && v->level != 5))
+			continue;
+		for (i = 0; i < v->nel; i++)
+			if (__le64_to_cpu(v->el[i].id.id) == id)
+				sum += __le64_to_cpu(v->el[i].allocated.size);
+	}
+	return sum;
+}
+
+/*
+ * What a disk must have to be a spare of the container (mdadm -I of a blank
+ * disk with POLICY action=spare, mdadm --monitor moving spares): 512-byte
+ * sectors (amd_validate_disk), and room to take the place of any one disk -
+ * as for IMSM - in its redundant volumes: amd_free_spare puts their elements
+ * one after another from 0x100000 on a disk with nothing else on it, within
+ * the capacity AMD gives the disk.  The AMD driver rebuilds onto a global
+ * spare only if it has the room ("AMD RAID User Guide" 2.10: assigning one
+ * reserves no space); a smaller disk would sit there short of it, so mdadm
+ * takes none by itself (--add still does).  As for IMSM, the metadata is
+ * read from the container @mddev_path if it is not loaded.
+ */
+static mdadm_status_t get_spare_criteria_amd(struct supertype *st,
+					     char *mddev_path,
+					     struct spare_criteria *c)
+{
+	unsigned long long need = 0;
+	struct amd_super *super;
+	int loaded = 0, i;
+
+	c->criteria_set = false;
+	if (!st->sb) {
+		int fd = mddev_path ? open(mddev_path, O_RDONLY) : -1;
+		int rv = is_fd_valid(fd) ? load_container_amd(st, fd, NULL) : 1;
+
+		close_fd(&fd);
+		if (rv)
+			return MDADM_STATUS_ERROR;
+		loaded = 1;
+	}
+	super = st->sb;
+	for (i = 0; i < super->npd; i++)
+		need = max(need, amd_redundant_on_disk(super,
+				__le64_to_cpu(super->pd[i]->id.id)));
+	/* volumes start at AMD_DEFAULT_ALLOC_LBA, Initialize zeroes both ends */
+	need = max(amd_capacity_disk(AMD_DEFAULT_ALLOC_LBA + need),
+		   2ULL * AMD_INIT_ZERO + AMD_DEFAULT_ALLOC_LBA);
+	c->min_size = need * AMD_SECTOR;
+	c->sector_size = AMD_SECTOR;
+	c->criteria_set = true;
+	if (loaded)
+		free_super_amd(st);
+	return MDADM_STATUS_SUCCESS;
+}
+
+/*
+ * This process is mdadm --monitor, which asks for the disks of containers
+ * to move spares between the arrays of a spare group (getinfo_super_disks
+ * has no other caller): the global spare it removes from a container then
+ * goes to another array (move_spare).
+ */
+static int amd_spare_giver;
+
+/*
+ * @d is a spare the container may give another array of its spare group
+ * (mdadm --monitor): a global hot spare as amd_free_spare takes one - in
+ * its PD, here and up to date, nobody's dedicated spare - and in no volume
+ * (a global spare rebuilt onto stays one in its PD).  Not a dedicated spare:
+ * its volume's only.  Not a Ready disk: AMD rebuilds onto spares only.
+ */
+static int amd_spare_to_give(struct amd_super *super, const struct amd_disk *d)
+{
+	int p = amd_pd_index(super, d->device_id);
+
+	return p >= 0 &&
+	       (__le32_to_cpu(super->pd[p]->spare_info) & AMD_SPARE_GLOBAL) &&
+	       amd_pd_usable(super->pd[p], d) && amd_disk_current(super, d) &&
+	       amd_dedicated_owner(super, d->device_id) < 0 &&
+	       !amd_disk_in_volumes(super, d->device_id);
+}
+
+/*
+ * The disks of the container, for mdadm --monitor moving spares between
+ * the arrays of a spare group (container_choose_spares): state 0 for a
+ * spare it may give (amd_spare_to_give), ACTIVE for the others; moved
+ * out, a global spare leaves the AMD set (subarray_spare_amd).  Failed
+ * members are FAULTY.  None is SYNC: the monitor counts the in-sync disks of a
+ * container against the members of one of its arrays to tell that mdmon
+ * has just taken a spare (as IMSM lays every volume on all its disks), and
+ * AMD volumes are on some of them.  A container to which the monitor
+ * would move a spare is so seen to have one of its own only if it is a
+ * spare to give - a Ready disk is not one to rebuild onto.
+ */
+static struct mdinfo *getinfo_super_disks_amd(struct supertype *st)
+{
+	struct amd_super *super = st->sb;
+	struct mdinfo *info, *dev;
+	struct amd_disk *d;
+	int n = 0;
+
+	if (!super || !super->disks)
+		return NULL;
+	amd_spare_giver = 1;
+	info = xcalloc(1, sizeof(*info));
+	for (d = super->disks; d; d = d->next) {
+		if (d->removed || (!d->major && !d->minor))
+			continue;
+		dev = xcalloc(1, sizeof(*dev));
+		dev->disk.number = n++;
+		dev->disk.major = d->major;
+		dev->disk.minor = d->minor;
+		dev->disk.raid_disk = -1;
+		if (amd_disk_failed(super, d->device_id))
+			dev->disk.state = 1 << MD_DISK_FAULTY;
+		else if (!amd_spare_to_give(super, d))
+			dev->disk.state = 1 << MD_DISK_ACTIVE;
+		dev->next = info->devs;
+		info->devs = dev;
+	}
+	return info;
+}
+
+/*
  * Spare roles from mdadm (subarray_spare_amd): a dedicated hot spare of a
  * volume assigned or unassigned (the menu's Manage Dedicated Hot Spares and
  * Unassign Hot Spare, rcblob RC_AssignSpare/RC_DeassignSpare), or the global
  * role of a disk unassigned (RC_DeassignPhysicalDeviceGlobalSpare).
  */
-#define AMD_MAX_DEDICATED	4	/* RC_CoreLogicalDevice SpareListSize */
 
 /*
  * ROLE (monitor).  A dedicated spare goes at the end of the volume's list
@@ -14490,6 +17570,49 @@ static void amd_apply_role(struct amd_super *super,
 	dprintf("disk %016llx: %s\n", (unsigned long long)u->id,
 		u->vol < 0 ? "no global spare" : u->add ? "a dedicated spare" :
 		"no dedicated spare");
+}
+
+/*
+ * FORGET (monitor, or mdadm with no mdmon: amd_apply_here): disk @id, its
+ * label wiped by --zero-superblock, is no disk of the configuration any
+ * more.  AMD's Clear Metadata (RAIDXpert2 "the device becomes a New/Legacy
+ * device", rcadm -M -cm: rcblob RC_InitializeDevice @00168810 with
+ * ClearMetadataOnly) takes the disk's elements out of every LD, makes its
+ * PD NOT_INITIALIZE with SpareInfo 0 and clears the label; RAIDXpert2
+ * offers it for a disk in no volume only, and so does this.  Its dedicated
+ * spare entries go, and its PD record, as the AMD drivers drop the PD of a
+ * disk gone at their next start (rcraid, rcraid.sys), and the BIOS and the
+ * AMD driver for Windows record a blank disk anew anyway (amd_check_add
+ * takes it back blank) - the menu with a Non-RAID array, which Delete
+ * Array turns into an initialized disk (RAIDCoreDxe 9.3.3-00277, q26free).
+ * 0, or -1 if it stays (said in the kernel log).
+ */
+static int amd_forget_pd(struct amd_super *super, __u64 id)
+{
+	struct amd_disk *d = amd_find_disk(super, id);
+	int vol, p;
+
+	if (amd_pd_index(super, id) < 0)
+		return 0;
+	if (amd_disk_in_volumes(super, id) || (d && !d->removed)) {
+		amd_kmsg("disk %016llx stays in the configuration: %s",
+			 (unsigned long long)id, d && !d->removed ?
+			 "it is in the container" : "a volume has it");
+		return -1;
+	}
+	for (vol = 0; vol < super->nvol; vol++)
+		amd_drop_dedicated(super, vol, id);
+	p = amd_pd_index(super, id);
+	amd_cut_pd(super, p);
+	super->config_dirty = 1;
+	dprintf("disk %016llx: no PD record\n", (unsigned long long)id);
+	return 0;
+}
+
+/* amd_mdmon_recorded of --zero-superblock: disk @id has no PD record */
+static int amd_lacks_pd(struct amd_super *super, const void *id)
+{
+	return amd_pd_index(super, *(const __u64 *)id) < 0;
 }
 
 /*
@@ -14666,6 +17789,16 @@ static int amd_drop_spare_roles(struct supertype *st, char *devname,
 	p = u->id ? amd_pd_index(super, u->id) : -1;
 	if (p < 0 || amd_disk_in_volumes(super, u->id))
 		return -1;
+	/*
+	 * A disk of this DeviceID is still in the container: @devname was a
+	 * copy of it, which is not used (amd_copy_cmp), and the roles are
+	 * the other disk's.
+	 */
+	if (amd_find_disk(super, u->id)) {
+		pr_err("%s: a copy of a disk of the container: the spare roles stay with that disk\n",
+		       devname);
+		return -1;
+	}
 	st->update_tail = &st->updates;
 	for (vol = 0; vol < (unsigned long)super->nvol; vol++) {
 		const struct amd_ld *ld = super->vol[vol].ld;
@@ -14703,18 +17836,29 @@ static void amd_drop_updates(struct supertype *st)
 	st->update_tail = NULL;
 }
 
+/* amd_apply_here of update @mu: -1 if it is turned down (in the kernel log) */
+static int amd_apply_one(struct amd_super *super, struct metadata_update *mu)
+{
+	if (amd_update_type(mu) == AMD_UPDATE_FORGET)
+		return amd_forget_pd(super,
+				     ((const struct amd_update_disk *)mu->buf)->id);
+	amd_apply_role(super, (const void *)mu->buf);
+	return 0;
+}
+
 /*
- * subarray_spare_amd of the container with no mdmon to record the roles
- * queued (no volume under it runs: only RAID0 or Volume, or all stopped):
+ * The updates queued for mdmon with no mdmon to record them (no volume of
+ * the container runs: only RAID0 or Volume, or all stopped) - the spare
+ * roles subarray_spare_amd of the container drops, FORGET of amd_forget:
  * this process applies them and writes the configuration, as it does for
  * --kill-subarray.  To a copy read afresh: the one loaded still says what
  * the roles were (amd_say_dropped).  0, or -1 if it was not written.
  */
-static int amd_drop_roles_here(struct supertype *st)
+static int amd_apply_here(struct supertype *st)
 {
 	struct supertype *tst = dup_super(st);
 	struct metadata_update *mu;
-	int fd, rv = -1;
+	int fd, rv = -1, refused = 0;
 
 	/*
 	 * Read and written under the exclusive open of the container that
@@ -14724,9 +17868,9 @@ static int amd_drop_roles_here(struct supertype *st)
 	fd = open_dev_excl(st->container_devnm);
 	if (is_fd_valid(fd) && tst->ss->load_container(tst, fd, NULL) == 0) {
 		for (mu = st->updates; mu; mu = mu->next)
-			amd_apply_role(tst->sb, (const void *)mu->buf);
+			refused |= amd_apply_one(tst->sb, mu);
 		amd_repair_legacy(tst->sb, 1);	/* as -C does */
-		rv = amd_write_changed(tst->sb) ? -1 : 0;
+		rv = refused || amd_write_changed(tst->sb) ? -1 : 0;
 		tst->ss->free_super(tst);
 	}
 	close_fd(&fd);
@@ -14778,9 +17922,10 @@ static int amd_role_recorded(struct amd_super *super, const void *arg)
 }
 
 /*
- * The device file of @devname as Manage names a device to --remove: a
- * path, major:minor, or the kernel name of a container member ("sdb", the
- * name md gives it).  NULL if there is none - the disk has gone.
+ * The device file of @devname as Manage names a device: a path,
+ * major:minor (a spare mdadm -I or --monitor adds), or the kernel name of a
+ * container member to --remove ("sdb", the name md gives it).  NULL if
+ * there is none - the disk has gone.
  */
 static char *amd_dev_file(char *devname)
 {
@@ -14796,6 +17941,20 @@ static char *amd_dev_file(char *devname)
 	return rdev ? map_dev(major(rdev), minor(rdev), 0) : NULL;
 }
 
+/* mdadm --monitor gives global spare @devname to another array (move_spare) */
+static int amd_give_away(struct supertype *st, char *devname)
+{
+	int fd = dev_open(devname, O_RDWR | O_EXCL), rv;
+
+	if (!is_fd_valid(fd)) {
+		pr_err("%s: cannot open it to wipe its AMD label\n", devname);
+		return 1;
+	}
+	rv = amd_zero_disk(st, fd);
+	close(fd);
+	return rv;
+}
+
 /*
  * mdadm <volume> --add-spare <disk>: a disk of the container becomes a
  * dedicated hot spare of the volume (a global one loses that role);
@@ -14804,11 +17963,17 @@ static char *amd_dev_file(char *devname)
  * has left the container): a global hot spare that is still here loses the
  * role - it stays an initialized AMD RAID disk, as after Unassign Hot Spare
  * in the menu; a disk that is gone keeps its role.  mdmon records it in the
- * configuration (this process, if no mdmon runs: amd_drop_roles_here); the
+ * configuration (this process, if no mdmon runs: amd_apply_here); the
  * global role is in the disk's label too, which mdadm
  * writes only once the configuration on the disks has the change: a label
  * without the role the PD still has would have the BIOS drop it at the
  * next start (amd_label_spare).
+ * A global spare mdadm --monitor gives another array (amd_spare_giver)
+ * leaves the AMD set instead, freed as mdadm --zero-superblock frees it:
+ * its new array is md's or another container's, and a Ready disk left with
+ * the label would offer its room to a new volume in the BIOS menu, over
+ * the data of that array.  A disk with no label the BIOS and the Windows
+ * driver take for a non-RAID one, and leave alone (q26free, q26legadd).
  */
 static int subarray_spare_amd(struct supertype *st, char *subarray,
 			      char *devname, int add)
@@ -14854,6 +18019,11 @@ static int subarray_spare_amd(struct supertype *st, char *subarray,
 		was_global = amd_drop_spare_roles(st, devname, &u);
 		if (was_global < 0)
 			goto out;
+		if (was_global && amd_spare_giver) {
+			amd_drop_updates(st);	/* the record goes as a whole */
+			rv = amd_give_away(st, devname);
+			goto out;
+		}
 	}
 	p = amd_pd_index(super, u.id);
 	if (subarray)
@@ -14871,7 +18041,7 @@ static int subarray_spare_amd(struct supertype *st, char *subarray,
 			pr_err("%s: mdmon did not change its spare roles (see dmesg)\n",
 			       devname);
 	} else {
-		rv = amd_drop_roles_here(st);
+		rv = amd_apply_here(st);
 	}
 	if (rv) {
 		rv = 1;
@@ -14893,6 +18063,273 @@ static int subarray_spare_amd(struct supertype *st, char *subarray,
 		else
 			pr_err("%s: no longer a dedicated hot spare of subarray-%lu\n",
 			       devname, vol);
+	}
+	rv = 0;
+out:
+	amd_drop_updates(st);
+	st->ss->free_super(st);
+	return rv;
+}
+
+/*
+ * The container UUID comes from its lowest DeviceID (amd_container_uuid):
+ * the disk dropped had it.  The map of running container @devnm follows the
+ * configuration on its disks, as amd_new_container_uuid does when a disk
+ * added brings a lower one.
+ */
+static void amd_forgot_lowest(struct supertype *st, char *devnm)
+{
+	struct supertype *tst = dup_super(st);
+	struct map_ent *map = NULL, *me;
+	int fd, uuid[4];
+	__u64 id = 0;
+	char buf[64];
+
+	fd = open_dev(devnm);
+	if (is_fd_valid(fd) && tst->ss->load_container(tst, fd, NULL) == 0) {
+		id = ((struct amd_super *)tst->sb)->container_id;
+		tst->ss->free_super(tst);
+	}
+	close_fd(&fd);
+	free(tst);
+	if (!id)
+		return;
+	amd_uuid("container", AMD_SERIAL, id, uuid);
+	map_lock(&map);
+	me = map_by_devnm(&map, devnm);
+	if (me)
+		amd_map_set_uuid(&map, me, uuid);
+	map_unlock(&map);
+	pr_err("the UUID of container /dev/%s becomes %s (update mdadm.conf if it names the container)\n",
+	       devnm, amd_uuid_text(uuid, buf));
+}
+
+/*
+ * mdadm --zero-superblock has wiped the label of a disk (@one: what it
+ * held) that is out of its container, which runs (/proc/mdstat): the
+ * configuration on the disks of the container drops the disk's record too
+ * (amd_forget_pd), so that the disk is a new one to AMD and to mdadm --add.
+ * Without that, a disk wiped stays a RAID disk of the configuration, with
+ * no label: the BIOS shows it New all the same (as any blank disk: it gets
+ * a Non-RAID array, which Delete Array turns into an initialized disk -
+ * RAIDCoreDxe 9.3.3-00277, q26free), but mdmon keeps it OFFLINE and its
+ * spare roles.  A disk a volume has stays recorded: its member is missing,
+ * and the disk may come back (as a replacement it is --add'ed again).  A
+ * set not running is left as it is: its disks are not known here.  The
+ * disk that mdadm --add wipes keeps its record (amd_add_rdev).
+ */
+static void amd_forget(struct supertype *st, struct amd_super *one, int fd)
+{
+	__u64 id = one->disks->device_id;
+	char devnm[MD_NAME_MAX], name[MD_NAME_MAX + 5];
+	char *nm;
+	struct amd_update_disk *u;
+	struct supertype *cst;
+	struct amd_super *set;
+	struct amd_disk *d;
+	struct stat stb;
+	int vol, rv, lowest;
+
+	if (fstat(fd, &stb) != 0 || stb.st_rdev == amd_add_rdev)
+		return;
+	set = amd_running_set(one, devnm);
+	if (!set)
+		return;
+	nm = fd2devnm(fd);
+	snprintf(name, sizeof(name), "%s%s", nm ? "/dev/" : "", nm ? nm : "the disk");
+	if (amd_pd_index(set, id) < 0)
+		goto out;
+	d = amd_find_disk(set, id);
+	if (d && (d->major != (int)major(stb.st_rdev) ||
+		  d->minor != (int)minor(stb.st_rdev))) {
+		/* a copy (dd) of a disk of the container: the record is that one's */
+		pr_err("%s: a copy of disk %d:%d of container /dev/%s, the record of that disk stays\n",
+		       name, d->major, d->minor, devnm);
+		goto out;
+	}
+	if (d) {
+		pr_err("%s: still in container /dev/%s, it stays a disk of its AMD RAID configuration\n",
+		       name, devnm);
+		goto out;
+	}
+	for (vol = 0; vol < set->nvol; vol++)
+		if (amd_vol_has_disk(&set->vol[vol], id)) {
+			pr_err("%s: subarray-%d of /dev/%s has a member on it, it stays a disk of its AMD RAID configuration\n",
+			       name, vol, devnm);
+			goto out;
+		}
+	lowest = id == set->container_id;
+
+	cst = dup_super(st);
+	snprintf(cst->container_devnm, sizeof(cst->container_devnm), "%s", devnm);
+	cst->update_tail = &cst->updates;
+	u = xcalloc(1, sizeof(*u));
+	u->type = AMD_UPDATE_FORGET;
+	u->id = id;
+	append_metadata_update(cst, u, sizeof(*u));
+	if (mdmon_running(devnm))
+		rv = amd_mdmon_recorded(cst, amd_lacks_pd, &id);
+	else
+		rv = amd_apply_here(cst);
+	amd_drop_updates(cst);
+	free(cst);
+	if (rv) {
+		pr_err("%s: still recorded in the AMD RAID configuration of /dev/%s (see dmesg)\n",
+		       name, devnm);
+		goto out;
+	}
+	pr_err("%s: dropped from the AMD RAID configuration of /dev/%s\n",
+	       name, devnm);
+	if (lowest)
+		amd_forgot_lowest(st, devnm);
+out:
+	amd_free(set);
+}
+
+/*
+ * mdadm --replace --with @with: the disk of the container to replace a
+ * member of volume @vol with.  As the AMD driver's Transform onto another
+ * set of disks takes any disk of the set ("including disks that might be
+ * already in the array", AMD RAID User Guide 4.4.3): a global hot spare,
+ * a dedicated one of the volume, or another initialized AMD RAID disk,
+ * with room for the member's element (amd_spare_fits) - not a member, nor
+ * a dedicated spare of another volume, which is that one's.  The disk, or
+ * NULL (said why).
+ */
+static struct amd_disk *amd_with_disk(struct amd_super *super,
+				      unsigned long vol, char *with)
+{
+	struct amd_vol *v = &super->vol[vol];
+	char *path = amd_dev_file(with);
+	struct amd_element el;
+	struct amd_disk *d;
+	struct stat stb;
+	int owner;
+
+	if (!path || stat(path, &stb) != 0 || !S_ISBLK(stb.st_mode)) {
+		pr_err("%s is not a block device\n", with);
+		return NULL;
+	}
+	d = amd_devt_disk(super, major(stb.st_rdev), minor(stb.st_rdev));
+	if (!d) {
+		pr_err("%s is not a disk of the container: mdadm --add it there first\n",
+		       with);
+		return NULL;
+	}
+	if (amd_in_volume(v, d->device_id)) {
+		pr_err("%s is a member of subarray-%lu already\n", with, vol);
+		return NULL;
+	}
+	owner = amd_dedicated_owner(super, d->device_id);
+	if (owner >= 0 && owner != (int)vol) {
+		pr_err("%s is a dedicated hot spare of subarray-%d\n", with, owner);
+		return NULL;
+	}
+	if (!amd_spare_fits(super, v, d->device_id, &el)) {
+		pr_err("%s has no room for a member of subarray-%lu, or is no online, up-to-date AMD RAID disk\n",
+		       with, vol);
+		return NULL;
+	}
+	return d;
+}
+
+/*
+ * mdadm <volume> --replace <member>: may md replace member @devname of
+ * @subarray by a spare now?  mdmon gives md the spare (amd_activate_spare)
+ * and records the replacement as a rebuild onto it (amd_spare_update) -
+ * as the AMD driver takes a Transform onto another set of disks: of a
+ * mirror or a RAID5 whole, running no other transform (rcblob
+ * RC_TransformCheck; AMD RAID User Guide 4.4.3).  The spare is the one a
+ * rebuild would take: the volume's dedicated spare, or a global one with
+ * room (amd_free_spare) - or the disk @with (amd_with_disk), which mdmon
+ * is told of before md is asked.
+ */
+static int subarray_replace_amd(struct supertype *st, char *subarray,
+				char *devname, char *with)
+{
+	char *container = st->container_devnm[0] ? st->container_devnm : st->devnm;
+	struct amd_super *super;
+	struct amd_update_with *u;
+	struct amd_element el;
+	struct amd_disk *d, *wd = NULL;
+	struct amd_vol *v;
+	struct stat stb;
+	unsigned long vol;
+	char *ep, *name = devname;
+	int cfd, rv = 1;
+
+	devname = amd_dev_file(devname);
+	if (!devname || stat(devname, &stb) != 0 || !S_ISBLK(stb.st_mode)) {
+		pr_err("%s is not a block device\n", name);
+		return 1;
+	}
+	cfd = open_dev(container);
+	if (cfd < 0 || st->ss->load_container(st, cfd, NULL) != 0) {
+		if (cfd >= 0)
+			close(cfd);
+		pr_err("cannot load the AMD RAID configuration\n");
+		return 1;
+	}
+	close(cfd);
+	super = st->sb;
+	vol = strtoul(subarray, &ep, 10);
+	if (*ep || ep == subarray || vol >= (unsigned long)super->nvol)
+		goto out;
+	v = &super->vol[vol];
+	for (d = super->disks; d; d = d->next)
+		if (!d->removed && d->major == (int)major(stb.st_rdev) &&
+		    d->minor == (int)minor(stb.st_rdev))
+			break;
+	if (!d || !amd_in_volume(v, d->device_id)) {
+		pr_err("%s is not a member of subarray-%lu\n", name, vol);
+		goto out;
+	}
+	if (!v->managed || v->single ||
+	    (v->level != 1 && v->level != 10 && v->level != 5)) {
+		pr_err("%s: a member of an AMD RAID1, RAID10 or RAID5 only can be replaced: subarray-%lu has no other copy of it\n",
+		       name, vol);
+		goto out;
+	}
+	if (v->blocked || v->link || v->ld->transform_type || v->init_pending) {
+		pr_err("%s: subarray-%lu %s: AMD runs one at a time\n", name, vol,
+		       v->link ? "is being migrated or rebuilt" :
+		       "has a transform pending (an initialization or a check)");
+		goto out;
+	}
+	if (amd_volume_state(super, v) != AMD_LD_STATE_NORMAL ||
+	    amd_volume_enough(super, v) != 1) {
+		pr_err("%s: subarray-%lu is degraded: a member can be replaced once it is rebuilt\n",
+		       name, vol);
+		goto out;
+	}
+	if (!mdmon_running(container)) {
+		pr_err("%s: mdmon records a replacement, and it does not run for /dev/%s\n",
+		       name, container);
+		goto out;
+	}
+	if (with) {
+		wd = amd_with_disk(super, vol, with);
+		if (!wd)
+			goto out;
+	} else if (!amd_free_spare(super, v, NULL, &el)) {
+		pr_err("%s: no spare with room to replace it: mdadm --add one to the container, or --add-spare one to subarray-%lu\n",
+		       name, vol);
+		goto out;
+	}
+	if (wd) {
+		u = xcalloc(1, sizeof(*u));
+		u->type = AMD_UPDATE_WITH;
+		u->vol = vol;
+		u->vol_id = __le64_to_cpu(v->ld->id.id);
+		u->member = d->device_id;
+		u->spare = wd->device_id;
+		st->update_tail = &st->updates;
+		append_metadata_update(st, u, sizeof(*u));
+		/* the monitor has it once this returns (handle_message) */
+		if (flush_metadata_updates(st) != 0) {
+			pr_err("%s: cannot tell mdmon to take %s\n", name, with);
+			goto out;
+		}
 	}
 	rv = 0;
 out:
@@ -14975,9 +18412,67 @@ static int amd_activate_mirrors(struct amd_super *super,
 		last->data_offset = __le64_to_cpu(el->user_data.offset);
 		last->component_size = a->info.component_size;
 		last->container_member = a->info.container_member;
+		amd_set_write_mostly(v, last);
 		n++;
 	}
 	return n;
+}
+
+/*
+ * The member of @v that md is to replace (mdadm --replace: the device wants
+ * replacement) and has no spare for yet: its slot into *@slot.  As the AMD
+ * driver takes a Transform onto another disk (rcblob RC_TransformCheck): of
+ * a volume whole - every member in service and in sync in md - and running
+ * no other transform.
+ */
+static int amd_replace_wanted(struct active_array *a, struct amd_vol *v,
+			      int *slot)
+{
+	struct mdinfo *dev;
+	int i;
+
+	if (v->single || v->grow || v->link || v->ld->transform_type ||
+	    v->init_pending ||
+	    amd_volume_state(a->container->sb, v) != AMD_LD_STATE_NORMAL)
+		return 0;
+	for (i = 0; i < a->info.array.raid_disks; i++)
+		if (!amd_md_in_sync(a, i))
+			return 0;
+	for (dev = a->info.devs; dev; dev = dev->next) {
+		i = dev->disk.raid_disk;
+		if ((dev->curr_state & (DS_WANT_REPLACEMENT | DS_FAULTY)) !=
+		    DS_WANT_REPLACEMENT || i < 0 || i >= v->nel ||
+		    amd_slot_devs(a, i) > 1)
+			continue;
+		*slot = i;
+		return 1;
+	}
+	return 0;
+}
+
+/*
+ * The disk mdadm --replace --with named for member @slot of @v, volume
+ * @vol (AMD_UPDATE_WITH), with its element into @el.  NULL if none was
+ * named, or if it has no room now: then that is said once, and the
+ * replacement takes a spare as a rebuild would - md too replaces a member
+ * of a native array with another spare if the one named is not there.
+ */
+static struct amd_disk *amd_replace_with(struct amd_super *super,
+					 struct amd_vol *v, int vol, int slot,
+					 struct amd_element *el)
+{
+	struct amd_disk *d;
+
+	if (!v->mon.with_spare ||
+	    __le64_to_cpu(v->el[slot].id.id) != v->mon.with_member)
+		return NULL;
+	d = amd_spare_fits(super, v, v->mon.with_spare, el);
+	if (!d) {
+		amd_kmsg("subarray-%d: disk %016llx named to replace member %d with has no room now: taking a spare",
+			 vol, (unsigned long long)v->mon.with_spare, slot);
+		v->mon.with_spare = 0;
+	}
+	return d;
 }
 
 /*
@@ -15004,7 +18499,7 @@ static int amd_activate_spare(struct amd_super *super,
 	struct amd_disk *d = NULL;
 	struct amd_element el;
 	struct mdinfo *dev;
-	int slot, recorded = 0;
+	int slot, recorded = 0, replace = 0;
 
 	/*
 	 * None while a migration growing the capacity runs: the AMD driver
@@ -15037,6 +18532,17 @@ static int amd_activate_spare(struct amd_super *super,
 		d = amd_find_spare(super, v, slot, &el, &recorded);
 		if (d)
 			break;
+	}
+	/*
+	 * or a member to replace: onto the disk mdadm --replace --with named,
+	 * else onto a spare as a rebuild would take
+	 */
+	if (!d && amd_replace_wanted(a, v, &slot)) {
+		d = amd_replace_with(super, v, a->info.container_member, slot,
+				     &el);
+		if (!d)
+			d = amd_free_spare(super, v, NULL, &el);
+		replace = 1;
 	}
 	if (!d)
 		return 0;
@@ -15072,15 +18578,18 @@ static int amd_activate_spare(struct amd_super *super,
 	di->data_offset = __le64_to_cpu(el.user_data.offset);
 	di->component_size = a->info.component_size;
 	di->container_member = a->info.container_member;
+	amd_set_write_mostly(v, di);
 
 	u->type = AMD_UPDATE_SPARE;
 	u->vol = a->info.container_member;
 	u->slot = slot;
 	u->recorded = recorded;
+	u->replace = replace;
 	u->el = el;
-	dprintf("array %d member %d: spare %d:%d at %llu\n",
+	dprintf("array %d member %d: spare %d:%d at %llu%s\n",
 		a->info.container_member, slot, d->major, d->minor,
-		(unsigned long long)di->data_offset);
+		(unsigned long long)di->data_offset,
+		replace ? ", a replacement" : "");
 	return 1;
 }
 
@@ -15191,6 +18700,8 @@ static int amd_unrecorded_rebuild(struct amd_super *super,
 		u->type = AMD_UPDATE_SPARE;
 		u->vol = a->info.container_member;
 		u->slot = slot;
+		/* beside the slot's member in sync: md replaces that one */
+		u->replace = amd_slot_devs(a, slot) > 1 && amd_md_in_sync(a, slot);
 		return 1;
 	}
 	return 0;
@@ -15323,9 +18834,10 @@ static int amd_mm_open_new(struct supertype *c, struct active_array *a,
 	struct amd_super *super = c->sb;
 	/* before the lock, as all managemon allocates (amd_mm_room) */
 	struct amd_update_spare *u = xcalloc(1, sizeof(*u));
+	struct amd_cache_disk cache[AMD_MAX_PD];
 	unsigned int len = 0;
 	struct mdinfo *dev;
-	int rv, fd, found = 0;
+	int rv, fd, found = 0, ncache, i;
 
 	/* the monitor may record a rebuild of the volume from now on */
 	amd_mm_room(super);
@@ -15335,9 +18847,14 @@ static int amd_mm_open_new(struct supertype *c, struct active_array *a,
 		found = amd_unrecorded_rebuild(super, a, &super->vol[inst], u);
 	if (found)
 		len = amd_ld_size(super->vol[inst].ld) + sizeof(struct amd_element);
+	ncache = rv == 0 ? amd_cache_disks(super, cache, AMD_MAX_PD) : 0;
 	amd_unlock(super);
 	if (rv == 0)
 		amd_limit_trim(super, a, NULL);
+	/* the disks here before mdmon: those after it come by amd_attach_disk */
+	for (i = 0; i < ncache; i++)
+		amd_disk_cache_set(cache[i].major, cache[i].minor,
+				   cache[i].features);
 	/* managemon queues the update (manage_new), as imsm_open_new's */
 	if (!found || !c->update_tail) {
 		free(u);
@@ -15483,7 +19000,10 @@ struct superswitch super_amd = {
 	.kill_subarray	= kill_subarray_amd,
 	.update_subarray = update_subarray_amd,
 	.subarray_spare = subarray_spare_amd,
+	.subarray_replace = subarray_replace_amd,
 	.load_container	= load_container_amd,
+	.get_spare_criteria = get_spare_criteria_amd,
+	.getinfo_super_disks = getinfo_super_disks_amd,
 	.match_home	= match_home_amd,
 	.uuid_from_super = uuid_from_super_amd,
 	.getinfo_super	= getinfo_super_amd,

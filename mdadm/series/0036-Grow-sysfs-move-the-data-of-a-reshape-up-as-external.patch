@@ -1,8 +1,8 @@
-From f83413fd1b6ee0a7eed3762d149dff47d5a2b613 Mon Sep 17 00:00:00 2001
+From 9555c1f2b21fe71703f0262a93095a4e5c3c5eab Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 12:55:12 +0500
-Subject: [PATCH 36/62] Grow, sysfs: move the data of a reshape up as external
- metadata records it
+Subject: [PATCH 036/145] Grow, sysfs: move the data of a reshape up as
+ external metadata records it
 
 External metadata may move the data of a reshape up: AMD RAIDXpert2
 (later in this series) takes data an earlier migration moved down back

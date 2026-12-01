@@ -1,0 +1,74 @@
+From c03f3fbd9860f66032ddc6d9984826db3863eedd Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 09:46:58 +0500
+Subject: [PATCH 115/145] super-amd: take a disk named major:minor when adding
+ it to the container
+
+mdadm -I hands Manage a spare it adds to a container as "major:minor"
+(array_try_spare), and so does mdadm --monitor moving a spare
+(move_spare).  amd_validate_disk and amd_check_add opened that name with
+open() and refused the disk: "cannot read 8:112, not adding it" - a blank
+disk under POLICY action=spare, or a spare moved from another array, never
+reached an AMD container.  Resolve the name to its device file first
+(amd_dev_file, as for --remove); dev_open() would do, but its O_DIRECT
+fails the reads of check_ext2() and the like, which guard a disk with a
+file system on it.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 23 ++++++++++++++++++++---
+ 1 file changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index a34812c0..4c993aeb 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -8755,6 +8755,8 @@ static int amd_disk_limit(struct supertype *st, int raiddisks, int verbose)
+ 	return st->force;
+ }
+ 
++static char *amd_dev_file(char *devname);
++
+ /* @subdev can be a disk of the container: a whole disk, not in use */
+ static int amd_validate_disk(struct supertype *st, char *subdev,
+ 			     unsigned long long *freesize, int verbose)
+@@ -8762,8 +8764,22 @@ static int amd_validate_disk(struct supertype *st, char *subdev,
+ 	struct amd_super *super = st->sb;
+ 	unsigned long long ldsize;
+ 	unsigned int sectsize;
++	char *path;
+ 	int fd;
+ 
++	/*
++	 * mdadm -I and mdadm --monitor name a spare they add major:minor
++	 * (array_try_spare, move_spare); the checks open the device file -
++	 * not with dev_open(): its O_DIRECT fails the reads of check_ext2()
++	 * and the like
++	 */
++	path = amd_dev_file(subdev);
++	if (!path) {
++		if (verbose)
++			pr_err("%s: no such disk\n", subdev);
++		return 0;
++	}
++	subdev = path;
+ 	/* mdadm --add to a container we read: checked before mdadm wipes it */
+ 	if (super && super->packet && !super->creating &&
+ 	    !amd_check_add(st, subdev))
+@@ -17074,9 +17090,10 @@ static int amd_role_recorded(struct amd_super *super, const void *arg)
+ }
+ 
+ /*
+- * The device file of @devname as Manage names a device to --remove: a
+- * path, major:minor, or the kernel name of a container member ("sdb", the
+- * name md gives it).  NULL if there is none - the disk has gone.
++ * The device file of @devname as Manage names a device: a path,
++ * major:minor (a spare mdadm -I or --monitor adds), or the kernel name of a
++ * container member to --remove ("sdb", the name md gives it).  NULL if
++ * there is none - the disk has gone.
+  */
+ static char *amd_dev_file(char *devname)
+ {
+-- 
+2.47.3
+

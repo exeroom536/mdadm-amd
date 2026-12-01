@@ -1,7 +1,7 @@
-From 5a6783e8406f88ee8b7515d32999b367da7b5d61 Mon Sep 17 00:00:00 2001
+From 47ab366eae21ce0c48b75a26e3afc4da967f6894 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 12:55:12 +0500
-Subject: [PATCH 35/62] Grow, Assemble: hold and verify a reshape md runs
+Subject: [PATCH 035/145] Grow, Assemble: hold and verify a reshape md runs
  backwards where it is
 
 md reshapes an array backwards - from the end - with fewer data disks,
@@ -251,10 +251,10 @@ index 8272d6cd..54a2d786 100644
  		pr_err("%s: Cannot get array details from sysfs\n",
  			devname);
 diff --git a/mdadm.h b/mdadm.h
-index 176f50d8..6bc143c3 100644
+index 3c7c8826..9e53aedd 100644
 --- a/mdadm.h
 +++ b/mdadm.h
-@@ -1476,6 +1476,9 @@ extern int Grow_reshape(char *devname, int fd,
+@@ -1479,6 +1479,9 @@ extern int Grow_reshape(char *devname, int fd,
  			struct context *c, struct shape *s);
  extern int Grow_restart(struct supertype *st, struct mdinfo *info,
  			int *fdlist, int cnt, char *backup_file, int verbose);

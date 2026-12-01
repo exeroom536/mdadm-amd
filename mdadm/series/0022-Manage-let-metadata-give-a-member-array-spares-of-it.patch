@@ -1,8 +1,8 @@
-From 4ecaff30390846e9aa49658e3ec1b64981cab5ff Mon Sep 17 00:00:00 2001
+From 5e7bd5f0d0e0877f7bb8c691eec3426a0acf64a4 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:44 +0500
-Subject: [PATCH 22/62] Manage: let metadata give a member array spares of its
- own
+Subject: [PATCH 022/145] Manage: let metadata give a member array spares of
+ its own
 
 Spares of an external container are the container's, for any of its
 member arrays.  Some metadata also has spares of one member array only:
@@ -71,10 +71,10 @@ index 5e208cf7..c073742d 100644
  
  			if (rv < 0)
 diff --git a/mdadm.h b/mdadm.h
-index 0b011b41..e51d0003 100644
+index 66856b53..46044454 100644
 --- a/mdadm.h
 +++ b/mdadm.h
-@@ -1170,6 +1170,22 @@ extern struct superswitch {
+@@ -1173,6 +1173,22 @@ extern struct superswitch {
  	 */
  	int (*update_subarray)(struct supertype *st, char *subarray,
  			       enum update_opt update, struct mddev_ident *ident);

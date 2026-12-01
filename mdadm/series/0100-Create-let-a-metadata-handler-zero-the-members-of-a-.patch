@@ -1,0 +1,162 @@
+From 8ef6cb13a39e69ea3c42b26a49348a93fa9a6df1 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 03:19:16 +0500
+Subject: [PATCH 100/145] Create: let a metadata handler zero the members of a
+ new array
+
+--write-zeroes zeroes [data_offset, size) of each disk Create opens.  For
+a volume in a container Create opens no disk (the container is given),
+or knows neither where the volume's data start on each disk nor how far
+they go: the extents are laid out by the metadata handler.  Split the
+zeroing of a range out of write_zeroes_fork() as zero_range_fork(), and
+export it with wait_for_zero_forks(), so that a handler can zero the
+extents it laid out, in parallel and interruptible as Create does it.
+mdmon does not zero: stubs, as for the other functions super-* call.
+
+No change in what Create itself does.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Create.c | 65 +++++++++++++++++++++++++++++++++++++-------------------
+ mdadm.h  |  4 ++++
+ mdmon.c  | 12 +++++++++++
+ 3 files changed, 59 insertions(+), 22 deletions(-)
+
+diff --git a/Create.c b/Create.c
+index 6056c875..45e12fba 100644
+--- a/Create.c
++++ b/Create.c
+@@ -119,33 +119,24 @@ int default_layout(struct supertype *st, int level, int verbose)
+ 	return layout;
+ }
+ 
+-static pid_t write_zeroes_fork(int fd, struct shape *s, struct supertype *st,
+-			       struct mddev_dev *dv)
+-
++/*
++ * Zero @size_bytes of @fd (@devname) from @offset_bytes in a child process,
++ * for --write-zeroes.  Returns the child's pid, for wait_for_zero_forks(),
++ * or -1.  Also for a metadata handler that knows where the data of each
++ * member of a new array lie, as Create does not (super-amd.c).
++ */
++pid_t zero_range_fork(int fd, const char *devname,
++		      unsigned long long offset_bytes,
++		      unsigned long long size_bytes)
+ {
+ 	const unsigned long long req_size = 1 << 30;
+-	unsigned long long offset_bytes, size_bytes, sz;
++	unsigned long long sz;
+ 	sigset_t sigset;
+ 	int ret = 0;
+ 	pid_t pid;
+ 
+-	size_bytes = KIB_TO_BYTES(s->size);
+-
+-	/*
+-	 * If size_bytes is zero, this is a zoned raid array where
+-	 * each disk is of a different size and uses its full
+-	 * disk. Thus zero the entire disk.
+-	 */
+-	if (!size_bytes && !get_dev_size(fd, dv->devname, &size_bytes))
+-		return -1;
+-
+-	if (dv->data_offset != INVALID_SECTORS)
+-		offset_bytes = SEC_TO_BYTES(dv->data_offset);
+-	else
+-		offset_bytes = SEC_TO_BYTES(st->data_offset);
+-
+ 	pr_info("zeroing data from %lld to %lld on: %s\n",
+-		offset_bytes, size_bytes, dv->devname);
++		offset_bytes, size_bytes, devname);
+ 
+ 	pid = fork();
+ 	if (pid < 0) {
+@@ -177,7 +168,7 @@ static pid_t write_zeroes_fork(int fd, struct shape *s, struct supertype *st,
+ 
+ 		if (fallocate(fd, FALLOC_FL_ZERO_RANGE | FALLOC_FL_KEEP_SIZE,
+ 			      offset_bytes, sz)) {
+-			pr_err("zeroing %s failed: %s\n", dv->devname,
++			pr_err("zeroing %s failed: %s\n", devname,
+ 			       strerror(errno));
+ 			ret = 1;
+ 			break;
+@@ -190,7 +181,37 @@ static pid_t write_zeroes_fork(int fd, struct shape *s, struct supertype *st,
+ 	exit(ret);
+ }
+ 
+-static int wait_for_zero_forks(int *zero_pids, int count)
++static pid_t write_zeroes_fork(int fd, struct shape *s, struct supertype *st,
++			       struct mddev_dev *dv)
++
++{
++	unsigned long long offset_bytes, size_bytes;
++
++	size_bytes = KIB_TO_BYTES(s->size);
++
++	/*
++	 * If size_bytes is zero, this is a zoned raid array where
++	 * each disk is of a different size and uses its full
++	 * disk. Thus zero the entire disk.
++	 */
++	if (!size_bytes && !get_dev_size(fd, dv->devname, &size_bytes))
++		return -1;
++
++	if (dv->data_offset != INVALID_SECTORS)
++		offset_bytes = SEC_TO_BYTES(dv->data_offset);
++	else
++		offset_bytes = SEC_TO_BYTES(st->data_offset);
++
++	return zero_range_fork(fd, dv->devname, offset_bytes, size_bytes);
++}
++
++/*
++ * Wait for the @count children of zero_range_fork() in @zero_pids (0: none),
++ * with SIGINT and SIGCHLD blocked from before the first fork: an interrupt
++ * stops the children, not the caller.  Non-zero if one failed or was
++ * interrupted.
++ */
++int wait_for_zero_forks(int *zero_pids, int count)
+ {
+ 	int wstatus, ret = 0, i, sfd, wait_count = 0;
+ 	struct signalfd_siginfo fdsi;
+diff --git a/mdadm.h b/mdadm.h
+index f60f6877..4d69327c 100644
+--- a/mdadm.h
++++ b/mdadm.h
+@@ -1521,6 +1521,10 @@ extern int Build(struct mddev_ident *ident, struct mddev_dev *devlist, struct sh
+ 
+ extern int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
+ 		  struct mddev_dev *devlist, struct shape *s, struct context *c);
++extern pid_t zero_range_fork(int fd, const char *devname,
++			     unsigned long long offset_bytes,
++			     unsigned long long size_bytes);
++extern int wait_for_zero_forks(int *zero_pids, int count);
+ 
+ extern int Detail(char *dev, struct context *c);
+ extern int Detail_Platform(struct superswitch *ss, int scan, int verbose, int export, char *controller_path);
+diff --git a/mdmon.c b/mdmon.c
+index ae7e4ea8..78b367d4 100644
+--- a/mdmon.c
++++ b/mdmon.c
+@@ -642,6 +642,18 @@ int save_stripes(int *source, unsigned long long *offsets,
+ 	return 0;
+ }
+ 
++pid_t zero_range_fork(int fd, const char *devname,
++		      unsigned long long offset_bytes,
++		      unsigned long long size_bytes)
++{
++	return -1;
++}
++
++int wait_for_zero_forks(int *zero_pids, int count)
++{
++	return 1;
++}
++
+ struct superswitch super0 = {
+ 	.name = "0.90",
+ };
+-- 
+2.47.3
+

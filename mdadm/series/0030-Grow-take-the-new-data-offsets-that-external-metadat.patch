@@ -1,8 +1,8 @@
-From a4632a0b75229750ff8c64c591b23dd42a9b235c Mon Sep 17 00:00:00 2001
+From 9af7802465c634d8ebbdd4740db69a6cc5f11641 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:08 +0500
-Subject: [PATCH 30/62] Grow: take the new data offsets that external metadata
- records
+Subject: [PATCH 030/145] Grow: take the new data offsets that external
+ metadata records
 
 A reshape that moves the data needs a new_offset for each device.
 set_new_data_offset() works it out from the superblock of each device -

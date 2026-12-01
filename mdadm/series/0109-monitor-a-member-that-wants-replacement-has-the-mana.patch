@@ -1,0 +1,100 @@
+From 24b5db97884a9c762b71dce6617ed609890a84f8 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Mon, 23 Nov 2026 08:00:27 +0500
+Subject: [PATCH 109/145] monitor: a member that wants replacement has the
+ manager look for a spare
+
+mdadm --replace marks a member of an array as wanting replacement
+(want_replacement in its state), and md replaces it with a spare as soon
+as the array has one: for a native array md takes a spare of its own.
+A member array of a container has no spares of its own - mdmon gives md
+one when the array is degraded (activate_spare) - so the request waits
+for nothing, and the device stays marked.
+
+Read want_replacement into the device state the monitor keeps
+(DS_WANT_REPLACEMENT), and when a device gets it, have the manager check
+the array as after a failure: the metadata handler may then give md a
+spare for that member's slot, which md takes as the replacement (slot
+of a device that wants replacement: raid1/raid10/raid5 hot_add_disk).
+A handler that gives none (IMSM, DDF) leaves the device as it was.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.h   |  2 ++
+ monitor.c | 13 +++++++++++++
+ sysfs.c   |  1 +
+ 3 files changed, 16 insertions(+)
+
+diff --git a/mdadm.h b/mdadm.h
+index 0e9dd845..198a7203 100644
+--- a/mdadm.h
++++ b/mdadm.h
+@@ -356,6 +356,7 @@ struct mdinfo {
+ 	#define	DS_WRITE_MOSTLY	4
+ 	#define	DS_SPARE	8
+ 	#define DS_BLOCKED	16
++	#define	DS_WANT_REPLACEMENT	32
+ 	#define	DS_REMOVE	1024
+ 	#define	DS_UNBLOCK	2048
+ 	#define	DS_EXTERNAL_BB	4096
+@@ -725,6 +726,7 @@ typedef enum memb_state {
+ 	MEMB_STATE_IN_SYNC,
+ 	MEMB_STATE_FAULTY,
+ 	MEMB_STATE_REMOVE,
++	MEMB_STATE_WANT_REPLACEMENT,
+ 	MEMB_STATE_UNKNOWN
+ } memb_state_t;
+ char *map_memb_state(memb_state_t state);
+diff --git a/monitor.c b/monitor.c
+index 7527d1bd..768e1b01 100644
+--- a/monitor.c
++++ b/monitor.c
+@@ -167,6 +167,8 @@ int read_dev_state(int fd)
+ 			rv |= DS_BLOCKED;
+ 		if (sysfs_attr_match(cp, map_memb_state(MEMB_STATE_EXTERNAL_BBL)))
+ 			rv |= DS_EXTERNAL_BB;
++		if (sysfs_attr_match(cp, map_memb_state(MEMB_STATE_WANT_REPLACEMENT)))
++			rv |= DS_WANT_REPLACEMENT;
+ 		cp = strchr(cp, ',');
+ 		if (cp)
+ 			cp++;
+@@ -389,6 +391,13 @@ static void signal_manager(void)
+  *    sync_action changes from 'recover' to 'idle'
+  *    Check each device state and mark metadata if 'faulty' or 'in_sync'.
+  *
++ *  device wants replacement
++ *    detected by rd-N/state reporting "want_replacement" (mdadm --replace)
++ *    As for a degraded array, the manager asks the metadata for a spare
++ *    (activate_spare), md recovers it as the replacement of that device and
++ *    fails the device once it is done.  A format that gives none leaves the
++ *    device as it is.
++ *
+  *  deal with resync
+  *    This only happens on finding a new array... mdadm will have set
+  *    'resync_start' to the correct value.  If 'resync_start' indicates that an
+@@ -581,6 +590,10 @@ static int read_and_act(struct active_array *a)
+ 			if (a->curr_state > readonly)
+ 				mdi->next_state |= DS_REMOVE;
+ 		}
++		/* a spare for it is the manager's to find, as for a failure */
++		if ((mdi->curr_state & DS_WANT_REPLACEMENT) &&
++		    !(mdi->prev_state & DS_WANT_REPLACEMENT))
++			check_degraded = 1;
+ 	}
+ 
+ 	/* Update reshape checkpoint, depending if it finished or progressed */
+diff --git a/sysfs.c b/sysfs.c
+index 0bef6407..53f0166a 100644
+--- a/sysfs.c
++++ b/sysfs.c
+@@ -99,6 +99,7 @@ mapping_t sysfs_memb_states[] = {
+ 	{"in_sync", MEMB_STATE_IN_SYNC},
+ 	{"faulty", MEMB_STATE_FAULTY},
+ 	{"remove",  MEMB_STATE_REMOVE},
++	{"want_replacement", MEMB_STATE_WANT_REPLACEMENT},
+ 	{NULL,  MEMB_STATE_UNKNOWN}
+ };
+ 
+-- 
+2.47.3
+
