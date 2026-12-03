@@ -1,7 +1,7 @@
 From b3333a9217559996eece349c6500ea5ee1f44778 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 07:20:30 +0500
-Subject: [PATCH 096/145] maps, Manage: --update=prefer-read-0 / -1 /
+Subject: [PATCH 096/167] maps, Manage: --update=prefer-read-0 / -1 /
  no-prefer-read for a subarray
 
 The AMD drivers read every mirror pair of a RAID1 or RAID10 from one

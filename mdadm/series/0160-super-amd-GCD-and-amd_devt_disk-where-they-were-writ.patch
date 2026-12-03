@@ -1,0 +1,83 @@
+From f3381a135f0f7805157c93da58b9fe6252c21226 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:19:41 +0500
+Subject: [PATCH 160/167] super-amd: GCD() and amd_devt_disk() where they were
+ written out
+
+amd_md_stripe() took the least common multiple with its own Euclid,
+as Grow.c takes it with GCD(); subarray_replace_amd() and
+subarray_spare_amd() looked for the disk of a dev_t with the loop of
+amd_devt_disk().  A comment of amd_drop_legacy_of() rewrapped.  No
+change in behaviour.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 24 ++++++++----------------
+ 1 file changed, 8 insertions(+), 16 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 108399e9..50d6a04b 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -4628,7 +4628,7 @@ static unsigned long long amd_stripe_sectors(const struct amd_ld *ld)
+ static unsigned long long amd_md_stripe(const struct amd_ld *s,
+ 					const struct amd_ld *t)
+ {
+-	unsigned long long a = amd_stripe_sectors(s), b, x, y, r;
++	unsigned long long a = amd_stripe_sectors(s), b;
+ 
+ 	if (s->cache_tag_size == t->cache_tag_size ||
+ 	    (!amd_ld_raid0(t) &&
+@@ -4636,9 +4636,7 @@ static unsigned long long amd_md_stripe(const struct amd_ld *s,
+ 		return 1;
+ 	b = amd_stripe_columns(t) *
+ 	    (unsigned long long)max(amd_chunk_sectors(s), amd_chunk_sectors(t));
+-	for (x = a, y = b; y; x = y, y = r)
+-		r = x % y;
+-	return a / x * b;
++	return a / GCD(a, b) * b;
+ }
+ 
+ /*
+@@ -10070,10 +10068,10 @@ static void amd_give_back(struct amd_element *el, __u64 id)
+  * whole disk at its first write (RAIDCoreDxe 9.3.3-00277, q26free), the
+  * AMD driver for Windows so at boot with a NOT_INITIALIZE PD (rcraid.sys
+  * 9.3.3.218, q26win), a disk whose label was wiped too, and the RAIDCore
+- * disk the disk is now
+- * would otherwise lie under a Legacy array - the BIOS and the AMD drivers
+- * would offer that to the OS.  As AMD's Initialize drops it (rcblob
+- * RC_InitializeDevice @00168810, the disk's Legacy LD deleted first).
++ * disk it is now would otherwise lie under a Legacy array - the BIOS and
++ * the AMD drivers would offer that to the OS.  As AMD's Initialize drops
++ * it (rcblob RC_InitializeDevice @00168810, the disk's Legacy LD deleted
++ * first).
+  */
+ static void amd_drop_legacy_of(struct amd_super *super, __u64 id)
+ {
+@@ -18078,10 +18076,7 @@ static int subarray_spare_amd(struct supertype *st, char *subarray,
+ 	u.type = AMD_UPDATE_ROLE;
+ 	u.vol = -1;
+ 	u.add = add;
+-	for (d = super->disks; d; d = d->next)
+-		if (!d->removed && d->major == (int)major(stb.st_rdev) &&
+-		    d->minor == (int)minor(stb.st_rdev))
+-			break;
++	d = amd_devt_disk(super, major(stb.st_rdev), minor(stb.st_rdev));
+ 
+ 	if (subarray) {
+ 		vol = strtoul(subarray, &ep, 10);
+@@ -18344,10 +18339,7 @@ static int subarray_replace_amd(struct supertype *st, char *subarray,
+ 	if (*ep || ep == subarray || vol >= (unsigned long)super->nvol)
+ 		goto out;
+ 	v = &super->vol[vol];
+-	for (d = super->disks; d; d = d->next)
+-		if (!d->removed && d->major == (int)major(stb.st_rdev) &&
+-		    d->minor == (int)minor(stb.st_rdev))
+-			break;
++	d = amd_devt_disk(super, major(stb.st_rdev), minor(stb.st_rdev));
+ 	if (!d || !amd_in_volume(v, d->device_id)) {
+ 		pr_err("%s is not a member of subarray-%lu\n", name, vol);
+ 		goto out;
+-- 
+2.47.3
+

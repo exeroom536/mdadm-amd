@@ -1,0 +1,49 @@
+From 7ab8f056e2a8da6548136eb963e8fb478655aafa Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:10:55 +0500
+Subject: [PATCH 152/167] mapfile: map_locked() says if this process holds the
+ map lock
+
+map_lock() does nothing when the process holds the lock already, and
+map_unlock() drops it whoever took it: a metadata handler that updates
+the map from a path some callers take under the lock (Create's
+add_disks(), Manage_add()) and others without it cannot take and drop
+the lock itself without dropping the caller's.  Let it ask.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mapfile.c | 6 ++++++
+ mapfile.h | 1 +
+ 2 files changed, 7 insertions(+)
+
+diff --git a/mapfile.c b/mapfile.c
+index 53b4beaa..b19515dd 100644
+--- a/mapfile.c
++++ b/mapfile.c
+@@ -162,6 +162,12 @@ void map_unlock(struct map_ent **mpp)
+ 	lf = NULL;
+ }
+ 
++/* Does this process hold the map lock?  map_lock() is not nested. */
++bool map_locked(void)
++{
++	return lf != NULL;
++}
++
+ void map_fork(void)
+ {
+ 	/* We are forking, so must close the lock file.
+diff --git a/mapfile.h b/mapfile.h
+index 3c5fee08..7d4add03 100644
+--- a/mapfile.h
++++ b/mapfile.h
+@@ -44,5 +44,6 @@ int map_write(struct map_ent *map);
+ 
+ int map_lock(struct map_ent **mpp);
+ void map_unlock(struct map_ent **mpp);
++bool map_locked(void);
+ 
+ #endif // MAPFILE_H
+-- 
+2.47.3
+

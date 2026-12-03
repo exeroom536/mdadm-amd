@@ -1,7 +1,7 @@
 From 1772c8a35c4afb4a6ecf37e178172d5310e5123a Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 05:13:23 +0500
-Subject: [PATCH 064/145] super-amd: --zero-superblock of a disk out of its
+Subject: [PATCH 064/167] super-amd: --zero-superblock of a disk out of its
  container drops its record
 
 A disk taken out of an AMD container (--remove) and wiped stayed in the

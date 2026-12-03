@@ -1,7 +1,7 @@
 From d35505caaea099a292673c89ab02199782d0f617 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 02:40:51 +0500
-Subject: [PATCH 069/145] super-amd: refuse spares at create time for a volume
+Subject: [PATCH 069/167] super-amd: refuse spares at create time for a volume
  AMD keeps none for
 
 Create is to give the spares of -x to a new volume as --add-spare does,

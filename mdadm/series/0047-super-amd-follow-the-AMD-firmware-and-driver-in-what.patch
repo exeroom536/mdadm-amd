@@ -1,7 +1,7 @@
 From bb9461cecec1ad0d9e74e97647ac4266454558a7 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:57 +0500
-Subject: [PATCH 047/145] super-amd: follow the AMD firmware and driver in what
+Subject: [PATCH 047/167] super-amd: follow the AMD firmware and driver in what
  they check
 
 What mdadm writes is only of use if the AMD BIOS and the Windows driver

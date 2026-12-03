@@ -1,7 +1,7 @@
 From c4ed0e69545b38344318864c75f9f0faf47d1867 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 05:33:17 +0500
-Subject: [PATCH 082/145] super-amd: --zero-superblock of a copy says whose
+Subject: [PATCH 082/167] super-amd: --zero-superblock of a copy says whose
  record stays
 
 mdadm --zero-superblock of a disk out of its container drops its record

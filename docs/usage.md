@@ -45,6 +45,7 @@ mdadm --examine --scan                   # ARRAY lines for /etc/mdadm.conf
   lower one comes (a disk freed, replaced or added); the volumes keep theirs. mdadm still finds the container's
   lines in `mdadm.conf` by the volume lines and says "update mdadm.conf": write the lines again
   (`mdadm --examine --scan`) and rebuild the initramfs. A container line with no volume lines is not followed.
+  `mdadm --monitor` says it once too, in the journal of `mdmonitor.service` (since 1.6.6).
 - A copy of a disk (dd, a cloning tool) carries its DeviceID. Of the two, mdadm takes the one with the newer
   configuration, then the one md runs, then the one whose serial number the DeviceID comes from, as the BIOS does,
   and `mdmon` makes the copy older. The Windows driver takes the disk on the lower port, the copy too: detach the
@@ -202,6 +203,11 @@ migration used part of it, as with AMD. For a RAID0 or a RAID5, `--chunk` goes w
 - A RAID10 stripe size change stopped midway: let mdadm finish it, or let Windows finish it before using the
   volume there. Reading the volume while the Windows driver (9.3.3 or 9.5) carries the change on may stall its
   I/O (seen in a VM with slowed-down disks). The data stay safe; mdadm goes on from where Windows stopped.
+- A RAID0 stripe size change stopped midway: let mdadm finish it before you boot Windows. With the AMD driver's write
+  back on (the default) the Windows driver 9.3.3.218 gave the change up at the first write to the part already moved
+  (seen once): the volume failed in Windows and mdadm does not start it; the data stay whole on the disks, so do not
+  create, delete or initialize anything there, open an issue. If you must boot Windows midway, turn write back off
+  before you start the change (the volume stopped): `mdadm --update-subarray=0 --update=no-write-back /dev/md/amd0`.
 - One migration at a time in a container. Volumes the AMD driver left midway are finished one after another; a
   volume that waits for its turn is assembled read-only.
 - After one of these migrations the data stay 1 MiB into their extents: more disks for the volume again go in
@@ -243,7 +249,9 @@ or with `--with` the disk named: a global spare, a dedicated one of this volume,
 container with room. AMD has no replacement in place, so the metadata record a rebuild: the BIOS menu shows the
 volume Critical until it ends, and the AMD drivers, like mdadm, go on with one stopped midway as a rebuild, without
 the disk being replaced. That disk is then an initialized disk of the container, Ready in the menu. It needs
-`mdmon`: not for a RAID0, Volume or RAIDABLE.
+`mdmon`: not for a RAID0, Volume or RAIDABLE. If another member fails meanwhile and the volume cannot do without
+the one being replaced, the replacement is given up: that member stays in service and the volume is Critical
+(1.6.5 recorded it Offline then).
 
 ## Changing and deleting volumes
 
@@ -286,7 +294,7 @@ command that makes it again where it was, as AMD re-creates a deleted array.
 - **A volume that cannot run because members are recorded failed** while their disks are there (a RAID5 that lost
   two disks to a cable fault, one after the other): `mdadm -A /dev/md/r5 --force --run --uuid=<volume UUID>
   /dev/md/amd0` puts back as many as it needs, the last to leave first, as AMD's Recover does, and records it; the
-  volume runs Critical. Stop the volume first if it was set up inactive.
+  volume runs Critical. Only the volume named is changed (1.6.5 forced the other volumes of the container too). Stop the volume first if it was set up inactive.
 - **Booting with a disk missing:** the volumes start degraded after about 30 seconds (mdadm's last-resort timer, as
   for native md): the volume with the root file system still in the initramfs, the others in the running system, 30
   to 90 seconds after boot. When the disk is back, they are rebuilt onto it.
@@ -318,7 +326,8 @@ command that makes it again where it was, as AMD re-creates a deleted array.
   wrong controller serial number) become this machine's on the first write, as with the BIOS and Windows.
 - A disk's write cache that the AMD software turned off or on for it ("Change Cache Properties for Disks", kept in
   the disk's label) is set so by `mdmon` too, as the AMD driver does at each start (the kernel log says so); a disk
-  left as it is and NVMe disks are not touched. `mdadm --examine` shows the setting.
+  left as it is and NVMe disks are not touched, nor the disks of a container with RAID0 and Volume volumes only
+  (no `mdmon` runs for it). `mdadm --examine` shows the setting.
 - The BIOS menu can break the Legacy (non-RAID) record of a pass-through disk, which then stops booting
   ([firmware-bugs.md](firmware-bugs.md)). mdadm and `mdmon` repair it whenever they write the configuration;
   `tools/amdraid_fix_legacy.py` repairs it on its own.

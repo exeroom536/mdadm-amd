@@ -1,7 +1,7 @@
 From 76e4b68cff124023b5f4c28fe017feaf27b113c9 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 13:04:31 +0500
-Subject: [PATCH 125/145] super-amd: volume names as AMD takes them, shown as
+Subject: [PATCH 125/167] super-amd: volume names as AMD takes them, shown as
  AMD has them
 
 A volume name from --create or --update=name is refused unless AMD would

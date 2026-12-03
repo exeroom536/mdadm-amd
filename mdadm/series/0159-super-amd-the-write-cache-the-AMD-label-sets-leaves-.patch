@@ -1,0 +1,78 @@
+From d672a60863d6790b8680787472cf7fec245662d1 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:18:09 +0500
+Subject: [PATCH 159/167] super-amd: the write cache the AMD label sets leaves
+ the read cache alone
+
+sd's four cache types are its WCE and RCD bits (sd.c sd_cache_types).
+amd_disk_cache_set() wrote "write through" for off whatever the disk
+had, so a disk at "write back, no read (daft)" got its read cache
+turned on too, and took a disk at "none" (WCE and RCD off) for one
+without a cache: its write cache stayed off with the label on.  Set
+WCE alone.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 32 ++++++++++++++++++++------------
+ 1 file changed, 20 insertions(+), 12 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index dde1acd3..108399e9 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -10195,22 +10195,26 @@ static void amd_add_pd(struct supertype *st, const struct amd_update_disk *u,
+  * The write cache of disk @major:@minor as its label has it, off or on
+  * (AMD_DF_*), as the AMD driver sets it each time it starts (rcraid
+  * 9.3.3-00302): off, the disk would lose what it holds with the power.
+- * Through sd, cache_type "write through" or "write back" (MODE SELECT,
+- * SET FEATURES for ATA): sd then sends the flushes the cache needs, and
+- * only those.  A cache as the disk has it (a new label) is left alone, as
+- * the AMD driver leaves it; so are read-ahead, which the kernel has no
+- * setting for (hdparm -A), NVMe, which has no scsi_disk and which AMD
+- * lets nobody set, and a disk sd says has no cache ("none").  managemon:
+- * sd waits for the disk.
++ * Through sd's cache_type (MODE SELECT, SET FEATURES for ATA): sd then
++ * sends the flushes the cache needs, and only those.  Its four types are
++ * the WCE and RCD bits (sd.c sd_cache_types): only WCE is set, the read
++ * cache stays as it is.  A cache as the disk has it (a new label) is left
++ * alone, as the AMD driver leaves it; so are read-ahead, which the kernel
++ * has no setting for (hdparm -A), and NVMe, which has no scsi_disk and
++ * which AMD lets nobody set.  managemon: sd waits for the disk.
+  */
+ static void amd_disk_cache_set(int major, int minor, __u32 features)
+ {
++	/* sd_cache_types: bit 1 WCE, bit 0 RCD (read cache disabled) */
++	static const char *const types[] = {
++		"write through", "none", "write back",
++		"write back, no read (daft)"
++	};
+ 	int on = (features & AMD_DF_WRITE_CACHE) != 0;
+-	const char *want = on ? "write back" : "write through";
+-	/* now the other way: "write back" may go on ", no read (daft)" */
+-	const char *other = on ? "write through" : "write back";
+ 	char path[PATH_MAX], buf[32], *kname;
++	const char *want;
+ 	struct dirent *de;
++	unsigned int ct;
+ 	DIR *dir;
+ 	int fd;
+ 
+@@ -10227,9 +10231,13 @@ static void amd_disk_cache_set(int major, int minor, __u32 features)
+ 		snprintf(path + strlen(path), sizeof(path) - strlen(path),
+ 			 "/%s/cache_type", de->d_name);
+ 	closedir(dir);
+-	if (!de || load_sys(path, buf, sizeof(buf)) != 0 ||
+-	    strncmp(buf, other, strlen(other)) != 0)
++	if (!de || load_sys(path, buf, sizeof(buf)) != 0)
+ 		return;
++	for (ct = 0; ct < ARRAY_SIZE(types) && strcmp(buf, types[ct]); ct++)
++		;
++	if (ct == ARRAY_SIZE(types) || !!(ct & 2) == on)
++		return;
++	want = types[(ct & 1) | (on ? 2 : 0)];
+ 	kname = devid2kname(makedev(major, minor));
+ 	fd = open(path, O_WRONLY);
+ 	if (fd >= 0 && write_attr(want, fd) == MDADM_STATUS_SUCCESS)
+-- 
+2.47.3
+

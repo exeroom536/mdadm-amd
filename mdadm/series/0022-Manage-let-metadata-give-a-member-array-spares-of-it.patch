@@ -1,7 +1,7 @@
 From 5e7bd5f0d0e0877f7bb8c691eec3426a0acf64a4 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:44 +0500
-Subject: [PATCH 022/145] Manage: let metadata give a member array spares of
+Subject: [PATCH 022/167] Manage: let metadata give a member array spares of
  its own
 
 Spares of an external container are the container's, for any of its

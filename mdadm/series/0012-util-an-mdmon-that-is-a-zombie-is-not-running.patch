@@ -1,7 +1,7 @@
 From 1c09645ee991670f87799ae69b8cd40e5e45c6f5 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:04 +0500
-Subject: [PATCH 012/145] util: an mdmon that is a zombie is not running
+Subject: [PATCH 012/167] util: an mdmon that is a zombie is not running
 
 mdmon_running() takes an mdmon for running while kill(pid, 0) finds it.
 A zombie it still finds.  In the shutdown ramfs (systemd's exitrd,

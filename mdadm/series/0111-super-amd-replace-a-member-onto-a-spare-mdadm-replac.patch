@@ -1,7 +1,7 @@
 From 4826242b6cb85d7bb89ec923607346db3f931bf6 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 08:00:27 +0500
-Subject: [PATCH 111/145] super-amd: replace a member onto a spare (mdadm
+Subject: [PATCH 111/167] super-amd: replace a member onto a spare (mdadm
  --replace), as a rebuild
 
 mdadm <volume> --replace <member> for a RAID1, RAID10 or RAID5 volume:

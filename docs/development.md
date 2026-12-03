@@ -21,7 +21,7 @@
 
 ## The patch series
 
-`mdadm/series/` has 145 patches; each builds on its own with gcc and clang without new warnings, and together they
+`mdadm/series/` has 167 patches; each builds on its own with gcc and clang without new warnings, and together they
 give the tree of `mdadm-amd.patch`.
 
 - **1–40 change common mdadm code**, one change each.
@@ -83,6 +83,15 @@ give the tree of `mdadm-amd.patch`.
     `--replace`, spare groups, RAIDABLE → RAID0, RAID10 → RAID0, the chunk of a RAID0, `--kill-subarray` of any
     stopped volume, copies of a disk, volume names and the write cache as AMD has them, a Volume grown by a disk,
     the late reshape manager (137, 143), and fixes found on the way.
+- **146–167 came with 1.6.6**: fixes from a review of 63–145 and from the tests, in the order they were made.
+  - Common code: `--force` given to the handler for the member array being assembled only (148); a disk dropped
+    from an AMD set no longer leading `mdadm.conf` lines to its own container (147); `map_locked()` (152);
+    a member array named `md_<name>` made again by name after `--grow --add` (154, 155); `--monitor` saying that
+    `mdadm.conf` names a container by an old UUID (161); the monitor waking mdmon's manager when a metadata
+    handler asks for a check, without which a migration could wait for good (165).
+  - The handler: a member failing during `--replace` (162), what the AMD driver moved of a RAID0 stripe size
+    change put back before md goes on (163, 164), a failed new mirror no target of a migration (166), and smaller
+    fixes and cleanups (146, 149–151, 153, 156–160); `mdadm(8)` on the write cache of a label (167).
 
 `mdadm/upstream/` has the upstream fixes as stand-alone patches: `sha1.c` computing a wrong hash on big-endian
 hosts and the 0.90 homehost match that depends on it, the mdmon use-after-free (patch 4 of the series), and the
@@ -93,7 +102,7 @@ bitmap question for containers (patch 5).
 Build as in [install.md](install.md#building-mdadm-from-source). With the patch applied, upstream's own test suite
 runs as usual (`./test`); it needs devices of 1 GiB or more.
 
-The test suite of this project is in [tests/](../tests/README.md): 1121 checks on loop devices, with the metadata of
+The test suite of this project is in [tests/](../tests/README.md): 1189 checks on loop devices, with the metadata of
 real disks and of the emulated board as fixtures; `sudo tests/run.sh /path/to/upstream-mdadm` runs it in about 110
 minutes. Metadata dumps from other boards help most —
 `tools/amdraid_dump.py <disk> --brief --ring`, or the first 12 MiB of a member

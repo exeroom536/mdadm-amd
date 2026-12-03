@@ -1,0 +1,70 @@
+From 9060ad18a6a2843bf3d5ecdf49ea7d5b2f6919dc Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:55:46 +0500
+Subject: [PATCH 146/167] super-amd: two lines of code within 100 columns
+
+The two lines of code over 100 columns (--add of a non-RAID disk,
+the kernel message of a rebuild recorded): the reason --add refuses
+picked first, the message by an if.  No change in behaviour.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 26 ++++++++++++++------------
+ 1 file changed, 14 insertions(+), 12 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 390bdd42..1af1b4cf 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -8480,6 +8480,7 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ 	struct amd_super *super = st->sb;
+ 	struct amd_metadata *md = amd_alloc(AMD_SECTOR);
+ 	int fd = -1, i, rv = 0, table, relabel = 0, nonraid = 0;
++	const char *undo = NULL;
+ 	struct stat stb;
+ 
+ 	super->add_id = 0;
+@@ -8558,15 +8559,13 @@ static int amd_check_add(struct supertype *st, char *subdev)
+ 				  AMD_DEV_RAIDCORE_DISK;
+ 		}
+ 	}
+-	if (nonraid) {
+-		if (amd_add_holds_data(super, fd, subdev,
+-				       "a non-RAID disk of the AMD RAID configuration, wipe it first"))
+-			goto out;
+ 	/* a wiped label may have been followed by new data */
+-	} else if ((!super->add_id || relabel) && !st->force &&
+-		   amd_add_holds_data(super, fd, subdev, "--force wipes it")) {
++	if (nonraid)
++		undo = "a non-RAID disk of the AMD RAID configuration, wipe it first";
++	else if ((!super->add_id || relabel) && !st->force)
++		undo = "--force wipes it";
++	if (undo && amd_add_holds_data(super, fd, subdev, undo))
+ 		goto out;
+-	}
+ 	/* a disk new to the configuration takes one more PD record */
+ 	if (!super->add_id && super->npd >= AMD_MAX_PD) {
+ 		pr_err("the AMD RAID configuration has %d device records, as many as mdadm reads: not adding %s\n",
+@@ -16751,11 +16750,14 @@ static void amd_spare_update(struct supertype *st,
+ 	 * same, until the spare is (amd_replace_step).
+ 	 */
+ 	if (u->slot < v->nel && amd_slot_usable(v, u->slot) &&
+-	    amd_fail_element(super, v, u->slot, AMD_ELEMENT_OFFLINE))
+-		amd_kmsg(u->replace ?
+-			 "subarray-%d: member %d is replaced, recorded as a rebuild: offline first" :
+-			 "subarray-%d: member %d is rebuilt, recorded as offline first",
+-			 u->vol, u->slot);
++	    amd_fail_element(super, v, u->slot, AMD_ELEMENT_OFFLINE)) {
++		if (u->replace)
++			amd_kmsg("subarray-%d: member %d is replaced, recorded as a rebuild: offline first",
++				 u->vol, u->slot);
++		else
++			amd_kmsg("subarray-%d: member %d is rebuilt, recorded as offline first",
++				 u->vol, u->slot);
++	}
+ 	v->mon.rebuilding = 1;
+ 	v->mon.replacing = u->replace;
+ 	v->mon.with_spare = 0;	/* --with is for the next replacement only */
+-- 
+2.47.3
+

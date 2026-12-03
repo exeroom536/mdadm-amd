@@ -1,5 +1,5 @@
 diff --git a/Assemble.c b/Assemble.c
-index 340eb71d..6f08d86e 100644
+index 340eb71d..89d085cb 100644
 --- a/Assemble.c
 +++ b/Assemble.c
 @@ -143,9 +143,13 @@ static int ident_matches(struct mddev_ident *ident,
@@ -19,7 +19,32 @@ index 340eb71d..6f08d86e 100644
  	}
  	if (ident->name[0] && update != UOPT_NAME &&
  	    name_matches(content->name, ident->name, homehost, require_homehost)==0) {
-@@ -351,6 +355,9 @@ static int select_devices(struct mddev_dev *devlist,
+@@ -193,6 +197,24 @@ static int ident_matches(struct mddev_ident *ident,
+ 	return 1;
+ }
+ 
++/*
++ * --force of a member array of a container: the metadata handler may put
++ * members it records as failed back into the array, if it cannot run
++ * without them (supertype.force).  So ask it again for @content, the
++ * member found, alone: no other array of the container is changed.
++ */
++static struct mdinfo *force_member(struct supertype *st,
++				   struct mdinfo *content)
++{
++	char *subarray = strchr(content->text_version + 1, '/') + 1;
++	struct mdinfo *forced;
++
++	st->force = 1;
++	forced = st->ss->container_content(st, subarray);
++	st->force = 0;
++	return forced ? forced : content;
++}
++
+ static int select_devices(struct mddev_dev *devlist,
+ 			  struct mddev_ident *ident,
+ 			  struct supertype **stp,
+@@ -351,6 +373,9 @@ static int select_devices(struct mddev_dev *devlist,
  		}
  
  		if (found_container) {
@@ -29,7 +54,7 @@ index 340eb71d..6f08d86e 100644
  			/* tmpdev is a container.  We need to be either
  			 * looking for a member, or auto-assembling
  			 */
-@@ -372,6 +379,8 @@ static int select_devices(struct mddev_dev *devlist,
+@@ -372,6 +397,8 @@ static int select_devices(struct mddev_dev *devlist,
  
  				content = *contentp;
  				tst->ss->getinfo_super(tst, content, NULL);
@@ -38,14 +63,13 @@ index 340eb71d..6f08d86e 100644
  
  				if (!parse_uuid(ident->container, uuid) ||
  				    !same_uuid(content->uuid, uuid, tst->ss->swapuuid)) {
-@@ -387,16 +396,16 @@ static int select_devices(struct mddev_dev *devlist,
+@@ -387,16 +414,15 @@ static int select_devices(struct mddev_dev *devlist,
  				pr_err("looking in container %s\n",
  				       devname);
  
 -			for (content = tst->ss->container_content(tst, NULL);
 -			     content;
 -			     content = content->next) {
-+			tst->force = c->force;
 +			members = tst->ss->container_content(tst, NULL);
 +			for (content = members; content; content = content->next) {
  
@@ -62,7 +86,7 @@ index 340eb71d..6f08d86e 100644
  					if (report_mismatch)
  						pr_err("member %s in %s is already assembled\n",
  						       content->text_version,
-@@ -410,6 +419,17 @@ static int select_devices(struct mddev_dev *devlist,
+@@ -410,9 +436,22 @@ static int select_devices(struct mddev_dev *devlist,
  					break;
  			}
  			if (!content) {
@@ -80,7 +104,12 @@ index 340eb71d..6f08d86e 100644
  				tmpdev->used = 2;
  				goto loop; /* empty container */
  			}
-@@ -1381,7 +1401,7 @@ int Assemble(char *mddev, struct mddev_ident *ident,
++			if (c->force)
++				content = force_member(tst, content);
+ 
+ 			st = tst; tst = NULL;
+ 			if (!auto_assem && inargv && tmpdev->next != NULL) {
+@@ -1381,7 +1420,7 @@ int Assemble(char *mddev, struct mddev_ident *ident,
  	int devcnt;
  	unsigned int okcnt, sparecnt, rebuilding_cnt, journalcnt;
  	int journal_clean = 0;
@@ -89,7 +118,7 @@ index 340eb71d..6f08d86e 100644
  	int was_forced = 0;
  	int most_recent = 0;
  	int chosen_drive;
-@@ -1714,9 +1734,18 @@ try_again:
+@@ -1714,9 +1753,18 @@ try_again:
  	 */
  	chosen_drive = -1;
  	st->ss->free_super(st);
@@ -111,7 +140,7 @@ index 340eb71d..6f08d86e 100644
  
  		if (j<0)
  			continue;
-@@ -1970,6 +1999,84 @@ free_st:
+@@ -1970,6 +2018,84 @@ free_st:
  	return rv;
  }
  
@@ -196,7 +225,7 @@ index 340eb71d..6f08d86e 100644
  int assemble_container_content(struct supertype *st, int mdfd,
  			       struct mdinfo *content, struct context *c,
  			       char *chosen_name, int *result)
-@@ -1982,6 +2089,7 @@ int assemble_container_content(struct supertype *st, int mdfd,
+@@ -1982,6 +2108,7 @@ int assemble_container_content(struct supertype *st, int mdfd,
  	int err;
  	int is_clean, all_disks;
  	bool is_raid456;
@@ -204,7 +233,7 @@ index 340eb71d..6f08d86e 100644
  
  	if (sysfs_init(content, mdfd, NULL)) {
  		pr_err("Unable to initialize sysfs\n");
-@@ -2002,6 +2110,8 @@ int assemble_container_content(struct supertype *st, int mdfd,
+@@ -2002,6 +2129,8 @@ int assemble_container_content(struct supertype *st, int mdfd,
  			sysfs_free(sra);
  			return 1;
  		}
@@ -213,7 +242,7 @@ index 340eb71d..6f08d86e 100644
  	}
  
  	/* There are two types of reshape: container wide or sub-array specific
-@@ -2037,6 +2147,18 @@ int assemble_container_content(struct supertype *st, int mdfd,
+@@ -2037,6 +2166,18 @@ int assemble_container_content(struct supertype *st, int mdfd,
  	for (dev = content->devs; dev; dev = dev->next) {
  		if (dev->disk.raid_disk >= 0)
  			avail[dev->disk.raid_disk] = 1;
@@ -232,7 +261,7 @@ index 340eb71d..6f08d86e 100644
  		if (sysfs_add_disk(content, dev, 1) == 0) {
  			if (dev->disk.raid_disk >= old_raid_disks &&
  			    content->reshape_active)
-@@ -2135,6 +2257,17 @@ int assemble_container_content(struct supertype *st, int mdfd,
+@@ -2135,6 +2276,17 @@ int assemble_container_content(struct supertype *st, int mdfd,
  		return 1;
  	}
  
@@ -250,7 +279,7 @@ index 340eb71d..6f08d86e 100644
  	if (is_raid456 && content->resync_start != MaxSector && c->force &&
  	    all_disks < content->array.raid_disks) {
  
-@@ -2162,7 +2295,14 @@ int assemble_container_content(struct supertype *st, int mdfd,
+@@ -2162,7 +2314,14 @@ int assemble_container_content(struct supertype *st, int mdfd,
  				   spare, &c->backup_file, c->verbose) == 1)
  			return 1;
  
@@ -266,7 +295,7 @@ index 340eb71d..6f08d86e 100644
  			/* If reshape progress is 0 - we are assembling the
  			 * array that was stopped, before reshape has started.
  			 * Array needs to be started as active, Grow_continue()
-@@ -2182,30 +2322,73 @@ int assemble_container_content(struct supertype *st, int mdfd,
+@@ -2182,30 +2341,73 @@ int assemble_container_content(struct supertype *st, int mdfd,
  			return 1;
  
  		if (st->ss->external) {
@@ -597,10 +626,18 @@ index e8c49ff0..4d796729 100644
   abort:
  	map_lock(&map);
 diff --git a/Grow.c b/Grow.c
-index c49df9e5..3c2618a1 100644
+index c49df9e5..f5da3ef9 100644
 --- a/Grow.c
 +++ b/Grow.c
-@@ -93,7 +93,166 @@ int restore_backup(struct supertype *st,
+@@ -23,6 +23,7 @@
+  */
+ #include	"mdadm.h"
+ #include	"mapfile.h"
++#include	"mddev.h"
+ #include	"mdstat.h"
+ #include	"dlink.h"
+ #include	"xmalloc.h"
+@@ -93,7 +94,171 @@ int restore_backup(struct supertype *st,
  	return 0;
  }
  
@@ -622,14 +659,19 @@ index c49df9e5..3c2618a1 100644
 + * The md array @devnm, stopped by its last descriptor, opened anew: md
 + * frees a stopped array as that closes (Linux 6.17: deletes it as it
 + * stops) and makes a new one on the next open of its number - refused
-+ * while the old one is still being freed.
++ * while the old one is still being freed.  An md_<name> has no number, so
++ * once the old one is gone it is made by name, as create_mddev() makes it.
 + */
 +static int reopen_stopped(char *devnm)
 +{
++	char path[PATH_MAX];
 +	struct mdinfo probe;
 +	int count, mdfd;
 +
++	snprintf(path, sizeof(path), "/sys/block/%s", devnm);
 +	for (count = 50; count; count--) {
++		if (access(path, F_OK) != 0)
++			create_named_array(devnm);
 +		mdfd = open_dev(devnm);
 +		if (is_fd_valid(mdfd) && sysfs_init(&probe, mdfd, NULL) == 0)
 +			return mdfd;
@@ -768,7 +810,7 @@ index c49df9e5..3c2618a1 100644
  {
  	/* Add a device to an active array.
  	 * Currently, just extend a linear array.
-@@ -129,10 +288,12 @@ int Grow_Add_device(char *devname, int fd, char *newdev)
+@@ -129,10 +294,12 @@ int Grow_Add_device(char *devname, int fd, char *newdev)
  	}
  
  	if (subarray) {
@@ -783,7 +825,7 @@ index c49df9e5..3c2618a1 100644
  	}
  
  	nfd = open(newdev, O_RDWR|O_EXCL|O_DIRECT);
-@@ -910,6 +1071,89 @@ static int subarray_set_num(char *container, struct mdinfo *sra, char *name, int
+@@ -910,6 +1077,89 @@ static int subarray_set_num(char *container, struct mdinfo *sra, char *name, int
  	return rc;
  }
  
@@ -873,7 +915,7 @@ index c49df9e5..3c2618a1 100644
  int start_reshape(struct mdinfo *sra, int already_running,
  		  int before_data_disks, int data_disks, struct supertype *st)
  {
-@@ -923,11 +1167,19 @@ int start_reshape(struct mdinfo *sra, int already_running,
+@@ -923,11 +1173,19 @@ int start_reshape(struct mdinfo *sra, int already_running,
  		err = err ?: sysfs_set_num(sra, NULL, "suspend_lo",
  					   sra->reshape_progress);
  	}
@@ -896,7 +938,7 @@ index c49df9e5..3c2618a1 100644
  
  	if (!already_running)
  		sysfs_set_num(sra, NULL, "sync_min", sync_max_to_set);
-@@ -937,8 +1189,7 @@ int start_reshape(struct mdinfo *sra, int already_running,
+@@ -937,8 +1195,7 @@ int start_reshape(struct mdinfo *sra, int already_running,
  	if (!already_running && err == 0) {
  		int cnt = 5;
  		do {
@@ -906,7 +948,7 @@ index c49df9e5..3c2618a1 100644
  			if (err)
  				sleep_for(1, 0, true);
  		} while (err && errno == EBUSY && cnt-- > 0);
-@@ -973,26 +1224,6 @@ int remove_disks_for_takeover(struct supertype *st,
+@@ -973,26 +1230,6 @@ int remove_disks_for_takeover(struct supertype *st,
  	struct mdinfo *remaining;
  	int slot;
  
@@ -933,7 +975,7 @@ index c49df9e5..3c2618a1 100644
  	if (sra->array.level == 10)
  		nr_of_copies = layout & 0xff;
  	else if (sra->array.level == 1)
-@@ -1781,6 +2012,22 @@ static int set_array_size(struct supertype *st, struct mdinfo *sra,
+@@ -1781,6 +2018,22 @@ static int set_array_size(struct supertype *st, struct mdinfo *sra,
  	return ret_val;
  }
  
@@ -956,7 +998,7 @@ index c49df9e5..3c2618a1 100644
  static int reshape_array(char *container, int fd, char *devname,
  			 struct supertype *st, struct mdinfo *info,
  			 int force, struct mddev_dev *devlist,
-@@ -1853,6 +2100,65 @@ error:
+@@ -1853,6 +2106,65 @@ error:
  	return 1;
  }
  
@@ -1022,7 +1064,7 @@ index c49df9e5..3c2618a1 100644
  int Grow_reshape(char *devname, int fd,
  		 struct mddev_dev *devlist,
  		 struct context *c, struct shape *s)
-@@ -1881,6 +2187,7 @@ int Grow_reshape(char *devname, int fd,
+@@ -1881,6 +2193,7 @@ int Grow_reshape(char *devname, int fd,
  
  	int frozen = 0;
  	int changed = 0;
@@ -1030,7 +1072,7 @@ index c49df9e5..3c2618a1 100644
  	char *container = NULL;
  	int cfd = -1;
  
-@@ -1961,12 +2268,14 @@ int Grow_reshape(char *devname, int fd,
+@@ -1961,12 +2274,14 @@ int Grow_reshape(char *devname, int fd,
  			goto release;
  		}
  
@@ -1046,7 +1088,7 @@ index c49df9e5..3c2618a1 100644
  	}
  
  	added_disks = 0;
-@@ -2057,6 +2366,8 @@ int Grow_reshape(char *devname, int fd,
+@@ -2057,6 +2372,8 @@ int Grow_reshape(char *devname, int fd,
  			}
  		}
  
@@ -1055,7 +1097,7 @@ index c49df9e5..3c2618a1 100644
  		/* Update the size of each member device in case
  		 * they have been resized.  This will never reduce
  		 * below the current used-size.  The "size" attribute
-@@ -2134,6 +2445,7 @@ int Grow_reshape(char *devname, int fd,
+@@ -2134,6 +2451,7 @@ int Grow_reshape(char *devname, int fd,
  			sysfs_set_str(sra, NULL, "sync_action", "frozen");
  			/* go back to raid0, drop parity disk
  			 */
@@ -1063,7 +1105,7 @@ index c49df9e5..3c2618a1 100644
  			sysfs_set_str(sra, NULL, "level", "raid0");
  			md_get_array_info(fd, &array);
  		}
-@@ -2198,27 +2510,11 @@ size_change_error:
+@@ -2198,27 +2516,11 @@ size_change_error:
  	 * - RAID10:
  	 *	- far_copies == 1
  	 *	- near_copies == 2
@@ -1095,7 +1137,7 @@ index c49df9e5..3c2618a1 100644
  
  	memset(&info, 0, sizeof(info));
  	info.array = array;
-@@ -2360,16 +2656,8 @@ size_change_error:
+@@ -2360,16 +2662,8 @@ size_change_error:
  	} else {
  		/* get spare devices from external metadata
  		 */
@@ -1114,7 +1156,7 @@ index c49df9e5..3c2618a1 100644
  
  		/* Impose these changes on a single array.  First
  		 * check that the metadata is OK with the change.
-@@ -2378,6 +2666,27 @@ size_change_error:
+@@ -2378,6 +2672,27 @@ size_change_error:
  			rv = 1;
  			goto release;
  		}
@@ -1142,7 +1184,7 @@ index c49df9e5..3c2618a1 100644
  		sync_metadata(st);
  		rv = reshape_array(container, fd, devname, st, &info, c->force,
  				   devlist, s->data_offset, c->backup_file,
-@@ -2391,6 +2700,17 @@ release:
+@@ -2391,6 +2706,17 @@ release:
  	return rv;
  }
  
@@ -1160,7 +1202,7 @@ index c49df9e5..3c2618a1 100644
  /* verify_reshape_position()
   *	Function checks if reshape position in metadata is not farther
   *	than position in md.
-@@ -2416,15 +2736,39 @@ static int verify_reshape_position(struct mdinfo *info, int level)
+@@ -2416,15 +2742,39 @@ static int verify_reshape_position(struct mdinfo *info, int level)
  
  		dprintf("Read sync_max sysfs entry is: %s\n", buf);
  		if (!(ep == buf || (*ep != 0 && *ep != '\n' && *ep != ' '))) {
@@ -1205,7 +1247,7 @@ index c49df9e5..3c2618a1 100644
  				pr_err("Fatal error: array reshape was not properly frozen (expected reshape position is %llu, but reshape progress is %llu.\n",
  				       position, info->reshape_progress);
  				pr_err("Reassemble array to try to restore critical sector.\n");
-@@ -2703,6 +3047,66 @@ fallback:
+@@ -2703,6 +3053,66 @@ fallback:
  	return 1;
  }
  
@@ -1272,7 +1314,7 @@ index c49df9e5..3c2618a1 100644
  static int raid10_reshape(char *container, int fd, char *devname,
  			  struct supertype *st, struct mdinfo *info,
  			  struct reshape *reshape,
-@@ -2772,7 +3176,7 @@ static int raid10_reshape(char *container, int fd, char *devname,
+@@ -2772,7 +3182,7 @@ static int raid10_reshape(char *container, int fd, char *devname,
  	    sysfs_set_num(sra, NULL, "raid_disks",
  			  info->array.raid_disks + info->delta_disks) < 0)
  		err = errno;
@@ -1281,7 +1323,7 @@ index c49df9e5..3c2618a1 100644
  		err = errno;
  	if (err) {
  		pr_err("Cannot set array shape for %s\n",
-@@ -2892,10 +3296,12 @@ static int impose_reshape(struct mdinfo *sra,
+@@ -2892,10 +3302,12 @@ static int impose_reshape(struct mdinfo *sra,
  		sra->reshape_progress = info->reshape_progress;
  	} else {
  		sra->reshape_progress = 0;
@@ -1297,7 +1339,7 @@ index c49df9e5..3c2618a1 100644
  	}
  
  	md_get_array_info(fd, &array);
-@@ -3024,7 +3430,11 @@ static int impose_level(int fd, int level, char *devname, int verbose)
+@@ -3024,7 +3436,11 @@ static int impose_level(int fd, int level, char *devname, int verbose)
  	}
  	c = map_num(pers, level);
  	if (c) {
@@ -1310,7 +1352,7 @@ index c49df9e5..3c2618a1 100644
  		if (err) {
  			err = errno;
  			pr_err("%s: could not set level to %s\n",
-@@ -3084,6 +3494,53 @@ static bool reshape_is_complete(struct mdinfo *info)
+@@ -3084,6 +3500,53 @@ static bool reshape_is_complete(struct mdinfo *info)
  	return str_is_none(buf);
  }
  
@@ -1364,7 +1406,7 @@ index c49df9e5..3c2618a1 100644
  static int reshape_array(char *container, int fd, char *devname,
  			 struct supertype *st, struct mdinfo *info,
  			 int force, struct mddev_dev *devlist,
-@@ -3112,6 +3569,9 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3112,6 +3575,9 @@ static int reshape_array(char *container, int fd, char *devname,
  	unsigned long blocks;
  	unsigned long long array_size;
  	int done;
@@ -1374,7 +1416,7 @@ index c49df9e5..3c2618a1 100644
  	int *backup_fdp = NULL;
  	struct mdinfo *sra = NULL;
  	char buf[SYSFS_MAX_BUF_SIZE];
-@@ -3166,6 +3626,7 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3166,6 +3632,7 @@ static int reshape_array(char *container, int fd, char *devname,
  	}
  
  	if (st->ss->external && restart && (info->reshape_progress == 0) &&
@@ -1382,7 +1424,7 @@ index c49df9e5..3c2618a1 100644
  	    !((sysfs_get_str(info, NULL, "sync_action",
  			     buf, sizeof(buf)) > 0) &&
  	      (strncmp(buf, "reshape", 7) == 0))) {
-@@ -3175,6 +3636,8 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3175,6 +3642,8 @@ static int reshape_array(char *container, int fd, char *devname,
  		 * Check if md has the same opinion, and reshape is restarted
  		 * from 0. If so, this is regular reshape start after reshape
  		 * switch in metadata to next array only.
@@ -1391,7 +1433,7 @@ index c49df9e5..3c2618a1 100644
  		 */
  		if ((verify_reshape_position(info, reshape.level) >= 0) &&
  		    (info->reshape_progress == 0))
-@@ -3193,7 +3656,7 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3193,7 +3662,7 @@ static int reshape_array(char *container, int fd, char *devname,
  		/* Need 'sra' down at 'started:' */
  		sra = sysfs_read(fd, NULL,
  				 GET_COMPONENT|GET_DEVS|GET_OFFSET|GET_STATE|
@@ -1400,7 +1442,7 @@ index c49df9e5..3c2618a1 100644
  		if (!sra) {
  			pr_err("%s: Cannot get array details from sysfs\n",
  			       devname);
-@@ -3243,7 +3706,10 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3243,7 +3712,10 @@ static int reshape_array(char *container, int fd, char *devname,
  	}
  
  	if (reshape.level != array.level) {
@@ -1412,7 +1454,7 @@ index c49df9e5..3c2618a1 100644
  		if (err)
  			goto release;
  		info->new_layout = UnSet; /* after level change,
-@@ -3345,6 +3811,7 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3345,6 +3817,7 @@ static int reshape_array(char *container, int fd, char *devname,
  		    array.raid_disks !=
  		    (info->array.raid_disks + info->delta_disks)) {
  			array.raid_disks += info->delta_disks;
@@ -1420,7 +1462,7 @@ index c49df9e5..3c2618a1 100644
  			if (md_set_array_info(fd, &array) != 0) {
  				pr_err("failed to set raid disks\n");
  				goto release;
-@@ -3410,7 +3877,16 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3410,7 +3883,16 @@ static int reshape_array(char *container, int fd, char *devname,
  		goto release;
  	}
  
@@ -1438,7 +1480,7 @@ index c49df9e5..3c2618a1 100644
  		/* Reshaping RAID10 does not require any data backup by
  		 * user-space.  Instead it requires that the data_offset
  		 * is changed to avoid the need for backup.
-@@ -3424,7 +3900,7 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3424,7 +3906,7 @@ static int reshape_array(char *container, int fd, char *devname,
  	}
  	sra = sysfs_read(fd, NULL,
  			 GET_COMPONENT|GET_DEVS|GET_OFFSET|GET_STATE|GET_CHUNK|
@@ -1447,7 +1489,7 @@ index c49df9e5..3c2618a1 100644
  	if (!sra) {
  		pr_err("%s: Cannot get array details from sysfs\n",
  			devname);
-@@ -3433,15 +3909,39 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3433,15 +3915,39 @@ static int reshape_array(char *container, int fd, char *devname,
  	if (!info->reshape_active)
  		remove_backup_link(sra->sys_name);
  
@@ -1492,7 +1534,7 @@ index c49df9e5..3c2618a1 100644
  		update_cache_size(container, sra, info,
  				  min(reshape.before.data_disks,
  				      reshape.after.data_disks),
-@@ -3454,7 +3954,7 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3454,7 +3960,7 @@ static int reshape_array(char *container, int fd, char *devname,
  		if (impose_reshape(sra, info, st, fd, restart,
  				   devname, container, &reshape) < 0)
  			goto release;
@@ -1501,7 +1543,7 @@ index c49df9e5..3c2618a1 100644
  			struct mdinfo *sd;
  			if (errno != EINVAL) {
  				pr_err("Failed to initiate reshape!\n");
-@@ -3482,9 +3982,17 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3482,9 +3988,17 @@ static int reshape_array(char *container, int fd, char *devname,
  			map_fork();
  			break;
  		}
@@ -1520,7 +1562,7 @@ index c49df9e5..3c2618a1 100644
  		if (fd >= 0)
  			impose_level(fd, info->new_level, devname, verbose);
  		return 0;
-@@ -3501,6 +4009,9 @@ started:
+@@ -3501,6 +4015,9 @@ started:
  	 * unit.  The number we have so far is just a minimum
  	 */
  	blocks = reshape.backup_blocks;
@@ -1530,7 +1572,7 @@ index c49df9e5..3c2618a1 100644
  	if (reshape.before.data_disks ==
  	    reshape.after.data_disks) {
  		/* Make 'blocks' bigger for better throughput, but
-@@ -3509,7 +4020,7 @@ started:
+@@ -3509,7 +4026,7 @@ started:
  		 */
  		while (blocks * 32 < sra->component_size && blocks < 16*1024*2)
  			blocks *= 2;
@@ -1539,7 +1581,7 @@ index c49df9e5..3c2618a1 100644
  		pr_err("Need to backup %luK of critical section..\n", blocks/2);
  
  	if (blocks >= sra->component_size/2) {
-@@ -3557,9 +4068,10 @@ started:
+@@ -3557,9 +4074,10 @@ started:
  		}
  	}
  
@@ -1553,7 +1595,7 @@ index c49df9e5..3c2618a1 100644
  
  	/* Right, everything seems fine. Let's kick things off.
  	 * If only changing raid_disks, use ioctl, else use
-@@ -3613,6 +4125,11 @@ started:
+@@ -3613,6 +4131,11 @@ started:
  		return 0;
  	}
  
@@ -1565,7 +1607,7 @@ index c49df9e5..3c2618a1 100644
  	/* Close unused file descriptor in the forked process */
  	close_fd(&fd);
  
-@@ -3644,8 +4161,18 @@ started:
+@@ -3644,8 +4167,18 @@ started:
  			       "       You might experience problems until other reshapes complete.\n");
  			delayed = 0;
  		}
@@ -1585,7 +1627,7 @@ index c49df9e5..3c2618a1 100644
  	} while (delayed);
  	mdstat_close();
  	mlockall(MCL_FUTURE);
-@@ -3655,7 +4182,10 @@ started:
+@@ -3655,7 +4188,10 @@ started:
  
  	if (check_env("MDADM_GROW_VERIFY"))
  		fd = open(devname, O_RDONLY | O_DIRECT);
@@ -1597,7 +1639,7 @@ index c49df9e5..3c2618a1 100644
  		/* metadata handler takes it from here */
  		done = st->ss->manage_reshape(
  			fd, sra, &reshape, st, blocks,
-@@ -3686,6 +4216,8 @@ started:
+@@ -3686,6 +4222,8 @@ started:
  		unlink(backup_file);
  	}
  	if (!done) {
@@ -1606,7 +1648,7 @@ index c49df9e5..3c2618a1 100644
  		abort_reshape(sra);
  		goto out;
  	}
-@@ -3701,6 +4233,8 @@ started:
+@@ -3701,6 +4239,8 @@ started:
  		exit(0);
  	}
  	wait_reshape(sra);
@@ -1615,7 +1657,7 @@ index c49df9e5..3c2618a1 100644
  
  	if (st->ss->external) {
  		/* Re-load the metadata as much could have changed */
-@@ -3732,12 +4266,21 @@ started:
+@@ -3732,12 +4272,21 @@ started:
  			st->update_tail = NULL;
  	}
  out:
@@ -1637,7 +1679,7 @@ index c49df9e5..3c2618a1 100644
  release:
  	if (backup_created && !reshape_started) {
  		close_fd(backup_fdp);
-@@ -3751,6 +4294,8 @@ release:
+@@ -3751,6 +4300,8 @@ release:
  	free(offsets);
  	if (orig_level != UnSet && sra) {
  		c = map_num(pers, orig_level);
@@ -1646,7 +1688,7 @@ index c49df9e5..3c2618a1 100644
  		if (c && sysfs_set_str(sra, NULL, "level", c) == 0)
  			pr_err("aborting level change\n");
  	}
-@@ -3769,9 +4314,10 @@ int reshape_container(char *container, char *devname,
+@@ -3769,9 +4320,10 @@ int reshape_container(char *container, char *devname,
  		      struct context *c,
  		      int forked, int restart)
  {
@@ -1658,7 +1700,7 @@ index c49df9e5..3c2618a1 100644
  
  	/* component_size is not meaningful for a container */
  	if (!restart && reshape_super_non_size(st, devname, info, c)) {
-@@ -3785,10 +4331,22 @@ int reshape_container(char *container, char *devname,
+@@ -3785,10 +4337,22 @@ int reshape_container(char *container, char *devname,
  	 */
  	ping_monitor(container);
  
@@ -1681,7 +1723,7 @@ index c49df9e5..3c2618a1 100644
  		unfreeze(st);
  		return 1;
  	case MDADM_STATUS_FORKED: /* child */
-@@ -3796,6 +4354,7 @@ int reshape_container(char *container, char *devname,
+@@ -3796,6 +4360,7 @@ int reshape_container(char *container, char *devname,
  		map_fork();
  		break;
  	case MDADM_STATUS_SUCCESS: /* parent */
@@ -1689,7 +1731,7 @@ index c49df9e5..3c2618a1 100644
  		printf("%s: multi-array reshape continues in background\n", Name);
  		return 0;
  	}
-@@ -3824,6 +4383,13 @@ int reshape_container(char *container, char *devname,
+@@ -3824,6 +4389,13 @@ int reshape_container(char *container, char *devname,
  		dev_t devid;
  
  		sysfs_free(cc);
@@ -1703,7 +1745,7 @@ index c49df9e5..3c2618a1 100644
  
  		cc = st->ss->container_content(st, NULL);
  
-@@ -3888,6 +4454,15 @@ int reshape_container(char *container, char *devname,
+@@ -3888,6 +4460,15 @@ int reshape_container(char *container, char *devname,
  		if (mdmon_running(container))
  			flush_mdmon(container);
  
@@ -1719,7 +1761,7 @@ index c49df9e5..3c2618a1 100644
  		rv = reshape_array(container, fd, adev, st,
  				   content, c->force, NULL, INVALID_SECTORS,
  				   c->backup_file, c->verbose, 1, restart);
-@@ -3908,6 +4483,7 @@ int reshape_container(char *container, char *devname,
+@@ -3908,6 +4489,7 @@ int reshape_container(char *container, char *devname,
  	}
  	if (!rv)
  		unfreeze(st);
@@ -1986,10 +2028,10 @@ index 53eb1239..616a5e50 100644
  	memset(st, 0, sizeof(*st));
  
 diff --git a/config.c b/config.c
-index 84cc683a..b6c624b0 100644
+index 84cc683a..7a16dc9e 100644
 --- a/config.c
 +++ b/config.c
-@@ -1284,12 +1284,134 @@ int conf_name_is_free(char *name)
+@@ -1284,12 +1284,156 @@ int conf_name_is_free(char *name)
  	return 1;
  }
  
@@ -2014,10 +2056,28 @@ index 84cc683a..b6c624b0 100644
 +}
 +
 +/*
++ * Does the member with UUID @uuid (as parse_uuid() reads it) run in the
++ * container with UUID @cont (as getinfo_super() gives it)?
++ */
++static bool member_runs_in(struct map_ent **map, int cont[4], int uuid[4],
++			   int swapuuid)
++{
++	struct map_ent *ce, *me;
++	int raw[4];
++
++	copy_uuid(raw, uuid, swapuuid);
++	ce = map_by_uuid(map, cont);
++	me = ce ? map_by_uuid(map, raw) : NULL;
++	return me && metadata_container_matches(me->metadata, ce->devnm);
++}
++
++/*
 + * Does the container hold a member with UUID @uuid: with a device of the
-+ * container in it, or any once the container runs (its spare comes)?  A
-+ * disk the AMD driver dropped from its set still lists the volumes of the
-+ * set, with none of its elements: that is not their container.
++ * container in it, or any when the member runs in it already (its spare
++ * comes, @running)?  A disk the AMD driver dropped from its set still
++ * lists the volumes of the set, with none of its elements: that is not
++ * their container - also once it runs as one of its own, as it does when
++ * mdadm -I has assembled it.
 + */
 +static bool holds_member(struct mdinfo *list, int uuid[4], int swapuuid,
 +			 bool running)
@@ -2058,18 +2118,20 @@ index 84cc683a..b6c624b0 100644
 + * there are) would not assemble it at boot, nor mdadm -I with AUTO -all,
 + * and mdadm -I would give it and its members other names.  mdadm.conf
 + * itself is for the user to update.
++ *
++ * Return: true when the lines name this container by an old UUID.
 + */
-+void conf_follow_container(struct supertype *st, struct mdinfo *info)
++bool conf_follow_container(struct supertype *st, struct mdinfo *info)
 +{
 +	struct mddev_ident *list = conf_get_ident(NULL), *m, *c = NULL;
 +	struct mdinfo *content = NULL;
 +	struct map_ent *map = NULL;
 +	int old[4], new[4], uuid[4];
 +	char buf[40], text[40];
-+	bool own = false, asked = false, running = false;
++	bool own = false, asked = false;
 +
 +	if (!is_container(info->array.level) || !st->ss->container_content)
-+		return;
++		return false;
 +	copy_uuid(new, info->uuid, st->ss->swapuuid);	/* as parse_uuid() */
 +	for (m = list; m; m = m->next)
 +		own |= m->uuid_set && same_uuid(m->uuid, new, 0);
@@ -2090,16 +2152,17 @@ index 84cc683a..b6c624b0 100644
 +			continue;
 +		if (!asked) {
 +			content = st->ss->container_content(st, NULL);
-+			running = map_by_uuid(&map, info->uuid) != NULL;
-+			map_free(map);
 +			asked = true;
 +		}
-+		if (holds_member(content, m->uuid, st->ss->swapuuid, running))
++		if (holds_member(content, m->uuid, st->ss->swapuuid,
++				 member_runs_in(&map, info->uuid, m->uuid,
++						st->ss->swapuuid)))
 +			break;
 +	}
++	map_free(map);
 +	sysfs_free(content);
 +	if (!m)
-+		return;
++		return false;
 +	uuid_text(new, text);
 +	pr_err("mdadm.conf names the container of %s by UUID %s, it has %s now: update mdadm.conf\n",
 +	       m->devname ? m->devname : m->member, uuid_text(old, buf), text);
@@ -2111,6 +2174,7 @@ index 84cc683a..b6c624b0 100644
 +		}
 +	if (c)
 +		memcpy(c->uuid, new, sizeof(new));
++	return true;
 +}
 +
  struct mddev_ident *conf_match(struct supertype *st,
@@ -2353,6 +2417,34 @@ index cdeadf3a..6ffec8ab 100644
 +		}
  	} while(1);
  }
+diff --git a/mapfile.c b/mapfile.c
+index 53b4beaa..b19515dd 100644
+--- a/mapfile.c
++++ b/mapfile.c
+@@ -162,6 +162,12 @@ void map_unlock(struct map_ent **mpp)
+ 	lf = NULL;
+ }
+ 
++/* Does this process hold the map lock?  map_lock() is not nested. */
++bool map_locked(void)
++{
++	return lf != NULL;
++}
++
+ void map_fork(void)
+ {
+ 	/* We are forking, so must close the lock file.
+diff --git a/mapfile.h b/mapfile.h
+index 3c5fee08..7d4add03 100644
+--- a/mapfile.h
++++ b/mapfile.h
+@@ -44,5 +44,6 @@ int map_write(struct map_ent *map);
+ 
+ int map_lock(struct map_ent **mpp);
+ void map_unlock(struct map_ent **mpp);
++bool map_locked(void);
+ 
+ #endif // MAPFILE_H
 diff --git a/maps.c b/maps.c
 index 2181b4ac..5af617b7 100644
 --- a/maps.c
@@ -2376,10 +2468,10 @@ index 2181b4ac..5af617b7 100644
  	{ "super-minor", UOPT_SUPER_MINOR },
  	{ "summaries", UOPT_SUMMARIES },
 diff --git a/mdadm.8.in b/mdadm.8.in
-index 4a997f66..5ff2058b 100644
+index 4a997f66..0915f5aa 100644
 --- a/mdadm.8.in
 +++ b/mdadm.8.in
-@@ -366,6 +366,298 @@ which is managed in a similar manner to DDF, and is supported by an
+@@ -366,6 +366,299 @@ which is managed in a similar manner to DDF, and is supported by an
  option-rom on some platforms:
  .IP
  .B https://docs.graidtech.com/vroc/
@@ -2639,7 +2731,8 @@ index 4a997f66..5ff2058b 100644
 +("write through" or "write back"), as the AMD driver does each time it
 +starts; the kernel log says so.  A cache left as the disk has it (a new
 +label) is not changed, nor is read-ahead (hdparm \-A sets that) or an
-+NVMe disk.
++NVMe disk, nor the disks of a container with RAID0 and Volume volumes
++alone: mdmon does not run for those.
 +.B \-\-examine
 +shows the setting of the disk.
 +.IP
@@ -2678,7 +2771,7 @@ index 4a997f66..5ff2058b 100644
  .PP
  .RE
  
-@@ -767,6 +1059,17 @@ command will be flagged as 'write\-mostly'.  This is valid for RAID1
+@@ -767,6 +1060,17 @@ command will be flagged as 'write\-mostly'.  This is valid for RAID1
  only and means that the 'md' driver will avoid reading from these
  devices if at all possible.  This can be useful if mirroring over a
  slow link.
@@ -2696,7 +2789,7 @@ index 4a997f66..5ff2058b 100644
  
  .TP
  .BR \-\-write\-behind=
-@@ -1381,6 +1684,11 @@ except that it does not attempt
+@@ -1381,6 +1685,11 @@ except that it does not attempt
  first.  The device will be added as a spare even if it looks like it
  could be a recent member of the array.
  
@@ -2708,7 +2801,7 @@ index 4a997f66..5ff2058b 100644
  .TP
  .BR \-r ", " \-\-remove
  remove listed devices.  They must not be active.  i.e. they should
-@@ -1404,6 +1712,11 @@ to be removed.
+@@ -1404,6 +1713,11 @@ to be removed.
  The third will remove a set as described below under
  .BR \-\-fail .
  
@@ -2720,7 +2813,7 @@ index 4a997f66..5ff2058b 100644
  .TP
  .BR \-f ", " \-\-fail
  Mark listed devices as faulty.
-@@ -1441,6 +1754,23 @@ This is similar to marking a device as faulty, but the device remains
+@@ -1441,6 +1755,23 @@ This is similar to marking a device as faulty, but the device remains
  in service during the recovery process to increase resilience against
  multiple failures.  When the replacement process finishes, the
  replaced device will be marked as faulty.
@@ -2744,7 +2837,7 @@ index 4a997f66..5ff2058b 100644
  
  .TP
  .B \-\-with
-@@ -1450,7 +1780,8 @@ devices.  The devices listed after
+@@ -1450,7 +1781,8 @@ devices.  The devices listed after
  .B \-\-with
  will preferentially be used to replace the devices listed after
  .BR \-\-replace .
@@ -2754,7 +2847,7 @@ index 4a997f66..5ff2058b 100644
  
  .TP
  .BR \-\-write\-mostly
-@@ -1627,6 +1958,14 @@ overwritten with zeros.  With
+@@ -1627,6 +1959,14 @@ overwritten with zeros.  With
  the block where the superblock would be is overwritten even if it
  doesn't appear to be valid.
  
@@ -2769,7 +2862,7 @@ index 4a997f66..5ff2058b 100644
  .B Note:
  Be careful when calling \-\-zero\-superblock with clustered raid. Make sure
  the array isn't used or assembled in another cluster node before executing it.
-@@ -1642,6 +1981,10 @@ for completely
+@@ -1642,6 +1982,10 @@ for completely
  removing a superblock.  Note that some formats depend on the subarray
  index for generating a UUID, this command will fail if it would change
  the UUID of an active subarray.
@@ -2780,7 +2873,7 @@ index 4a997f66..5ff2058b 100644
  
  .TP
  .B \-\-update\-subarray=
-@@ -2277,14 +2620,30 @@ option. The supported options are
+@@ -2277,14 +2621,30 @@ option. The supported options are
  .BR name ,
  .BR ppl ,
  .BR no\-ppl ,
@@ -2814,7 +2907,7 @@ index 4a997f66..5ff2058b 100644
  
  The
  .B ppl
-@@ -2298,7 +2657,63 @@ The
+@@ -2298,7 +2658,63 @@ The
  and
  .B no\-bitmap
  options enable and disable write-intent bitmap in the metadata. Currently supported only for
@@ -2879,7 +2972,26 @@ index 4a997f66..5ff2058b 100644
  
  .TP
  .B \-\-examine
-@@ -2668,7 +3083,26 @@ container format.  The number of devices in a container can be
+@@ -2451,6 +2867,18 @@ or
+ .B domain
+ and if the destination array has a failed drive but no spares.
+ 
++.I mdadm
++also notices a container that
++.B mdadm.conf
++names by an old UUID (that of an
++.B amd
++container changes with its disks, see
++.BR mdadm.conf (5)),
++and says once for it that the file needs updating, with the new UUID.
++This is not an event: it goes to standard error (and to syslog with
++.BR \-\-syslog ),
++no program is run and no mail is sent.
++
+ The result of monitoring the arrays is the generation of events.
+ These events are passed to a separate program (if specified) and may
+ be mailed to a given E-mail address.
+@@ -2668,7 +3096,26 @@ container format.  The number of devices in a container can be
  increased - which affects all arrays in the container - or an array
  in a container can be converted between levels where those levels are
  supported by the container, and the conversion is on of those listed
@@ -2973,7 +3085,7 @@ index 69434e2c..9b33e794 100644
  .B path=
  file glob matching anything from
 diff --git a/mdadm.h b/mdadm.h
-index b39c56c5..58b9a302 100644
+index b39c56c5..fac773c9 100644
 --- a/mdadm.h
 +++ b/mdadm.h
 @@ -356,6 +356,7 @@ struct mdinfo {
@@ -3153,7 +3265,7 @@ index b39c56c5..58b9a302 100644
  				      struct mdinfo *info,
  				      char *devname,
  				      int verbose, int *rvp);
-+extern void conf_follow_container(struct supertype *st, struct mdinfo *info);
++extern bool conf_follow_container(struct supertype *st, struct mdinfo *info);
  
  extern void free_line(char *line);
  extern int match_oneof(char *devices, char *devname);
@@ -3165,6 +3277,31 @@ index b39c56c5..58b9a302 100644
  extern int mdmon_running(const char *devnm);
  extern int mdmon_pid(const char *devnm);
  extern mdadm_status_t wait_for_mdmon(const char *devnm);
+diff --git a/mddev.c b/mddev.c
+index 2c466686..71c01dde 100644
+--- a/mddev.c
++++ b/mddev.c
+@@ -32,7 +32,7 @@
+ 
+ #include <ctype.h>
+ 
+-static int create_named_array(char *devnm)
++int create_named_array(char *devnm)
+ {
+ 	int fd;
+ 	int n = -1;
+diff --git a/mddev.h b/mddev.h
+index a1c1945e..ccd826b8 100644
+--- a/mddev.h
++++ b/mddev.h
+@@ -10,6 +10,7 @@
+ #define METADATA 3
+ 
+ int create_mddev(char *dev, char *name, int trustworthy, char *chosen, int block_udev);
++int create_named_array(char *devnm);
+ int open_mddev(char *dev, int report_errors);
+ int is_mddev(char *dev);
+ 
 diff --git a/mdmon.c b/mdmon.c
 index b049b8d4..78b367d4 100644
 --- a/mdmon.c
@@ -3240,6 +3377,54 @@ index b049b8d4..78b367d4 100644
  struct superswitch super0 = {
  	.name = "0.90",
  };
+diff --git a/mdmonitor.c b/mdmonitor.c
+index 4a709862..6b230b0b 100644
+--- a/mdmonitor.c
++++ b/mdmonitor.c
+@@ -749,6 +749,34 @@ static void alert(const enum event event_enum, const char *description, const ui
+ 		log_event_to_syslog(&data);
+ }
+ 
++/*
++ * check_conf_uuid() - Tells when mdadm.conf names a container by an old UUID.
++ * @st: the container
++ * @fd: open on it
++ *
++ * The UUID of a container can change (an AMD one has it from its lowest
++ * disk).  mdadm -I and -As still find it by its members in mdadm.conf and
++ * ask to update the file (conf_follow_container()), but they run from udev
++ * or the initramfs, whose output nobody sees: say it again here, once for
++ * each container that comes.
++ */
++static void check_conf_uuid(struct state *st, int fd)
++{
++	struct supertype *sst = st->metadata;
++	struct mdinfo content;
++	char buf[64];
++
++	if (!sst->ss->load_container || sst->ss->load_container(sst, fd, NULL))
++		return;
++	sst->ss->getinfo_super(sst, &content, NULL);
++	if (conf_follow_container(sst, &content) && info.dosyslog) {
++		__fname_from_uuid(content.uuid, sst->ss->swapuuid, buf, ':');
++		syslog(LOG_WARNING, "%s has UUID %s now, mdadm.conf names it by an old one: update mdadm.conf\n",
++		       st->devname, buf + 5);
++	}
++	sst->ss->free_super(sst);
++}
++
+ static int check_array(struct state *st, struct mdstat_ent *mdstat,
+ 		       int increments, char *prefer)
+ {
+@@ -906,6 +934,8 @@ static int check_array(struct state *st, struct mdstat_ent *mdstat,
+ 		st->parent_devnm[0] = 0;
+ 	if (st->metadata == NULL && st->parent_devnm[0] == 0)
+ 		st->metadata = super_by_fd(fd, NULL);
++	if (is_container && st->metadata && (st->utime == 0 || new_array))
++		check_conf_uuid(st, fd);
+ 
+ 	for (i = 0; i < MAX_DISKS; i++) {
+ 		mdu_disk_info_t disc = {0, 0, 0, 0, 0};
 diff --git a/mdstat.c b/mdstat.c
 index f7f89ea8..31c69ec8 100644
 --- a/mdstat.c
@@ -3278,7 +3463,7 @@ index 227a68b2..26a93275 100644
  int mddev_busy(char *devnm);
  
 diff --git a/monitor.c b/monitor.c
-index b771707a..768e1b01 100644
+index b771707a..1ca6d032 100644
 --- a/monitor.c
 +++ b/monitor.c
 @@ -118,6 +118,21 @@ static enum array_state read_state(int fd)
@@ -3408,6 +3593,27 @@ index b771707a..768e1b01 100644
  		if (!a->container || a->to_remove)
  			continue;
  		for (mdi = a->info.devs ; mdi ; mdi = mdi->next)
+@@ -882,6 +933,20 @@ static int wait_and_act(struct supertype *container, int nowait)
+ 				reconcile_failed(*aap, mdi);
+ 	}
+ 
++	/*
++	 * The metadata handler may ask for an array to be checked itself
++	 * (set_array_state, set_disk, sync_metadata: a member it has just
++	 * recorded as missing leaves a spare free for a slot).  The manager
++	 * may have checked that array already in this pass, before the
++	 * request: without a signal it would sleep until the next mdstat
++	 * event, which a degraded array left idle never makes.
++	 */
++	for (a = *aap; a; a = a->next)
++		if (a->container && !a->to_remove && a->check_degraded) {
++			signal_manager();
++			break;
++		}
++
+ 	return rv;
+ }
+ 
 diff --git a/msg.c b/msg.c
 index 19e59186..1ec57cbc 100644
 --- a/msg.c
@@ -3494,10 +3700,10 @@ index f92a9a11..af1a26b8 100644
  int devpath_to_char(const char *dev_path, const char *entry, char *buf,
 diff --git a/super-amd.c b/super-amd.c
 new file mode 100644
-index 00000000..390bdd42
+index 00000000..756267d4
 --- /dev/null
 +++ b/super-amd.c
-@@ -0,0 +1,19038 @@
+@@ -0,0 +1,19268 @@
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +/*
 + * mdadm - support for AMD RAIDXpert2 ("RAIDCore") metadata.
@@ -4333,7 +4539,7 @@ index 00000000..390bdd42
 +static void amd_kmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 +static int amd_disk_serial(int fd, unsigned char *sn);
 +static __u64 amd_serial_hash(const unsigned char *sn);
-+static void amd_force_volumes(struct supertype *st);
++static void amd_force_volume(struct supertype *st, char *subarray);
 +static int amd_extent_overlap(struct amd_super *super, __u64 id,
 +			      unsigned long long start, unsigned long long len,
 +			      unsigned long long *end);
@@ -4786,11 +4992,23 @@ index 00000000..390bdd42
 +	return -1;
 +}
 +
-+/* md slot @slot of @v is one the transform recorded for it copies onto */
++/*
++ * md slot @slot of @v is one the transform recorded for it copies onto,
++ * while its element there is in service.  A new mirror of a RAID0 becoming
++ * a RAID10 that failed or went missing midway is out of service in the LD
++ * the migration makes (0x10, 0x30: amd_mark_missing), and the migration
++ * goes on without it, as the AMD driver's does (RC_CheckTransformStatus
++ * @0018ec70): no target any more, but a member rebuilt in place from 0
++ * (amd_spare_own).  Its disk may be up to date all the same - an idle disk
++ * gets the live configuration (amd_catch_up) - and as a target md would
++ * take it in sync up to the log, its copy stale from where it failed
++ * (q32mig: a second assembly read back old data).
++ */
 +static int amd_target_slot(const struct amd_vol *v, int slot)
 +{
 +	return slot >= 0 && (slot == amd_rebuild_slot(v) ||
-+			     amd_grow_target(v, slot));
++			     amd_grow_target(v, slot)) &&
++	       amd_element_usable(&amd_link_elements(v)[slot]);
 +}
 +
 +/*
@@ -7304,9 +7522,10 @@ index 00000000..390bdd42
 +/*
 + * The md name of an AMD volume named @raw (at most @max bytes): the POSIX
 + * file name characters (is_name_posix_compatible) as they are, any other
-+ * byte '_'.  AMD takes a space - its own example is "System Disk" [UG
-+ * 4.4.2] - and rcadm 9.3.0 any other byte but a few (amd_name_ok), UTF-8
-+ * too: /dev/md/<name> and the udev links (MD_DEVNAME) want neither.
++ * byte '_' - and a leading '-', which is_name_posix_compatible() refuses.
++ * AMD takes a space - its own example is "System Disk" [UG 4.4.2] - and
++ * rcadm 9.3.0 any other byte but a few (amd_name_ok), UTF-8 too:
++ * /dev/md/<name> and the udev links (MD_DEVNAME) want neither.
 + */
 +static void amd_md_name(const char *raw, size_t max, char *name, size_t len)
 +{
@@ -7314,9 +7533,10 @@ index 00000000..390bdd42
 +
 +	for (i = 0; i < max && raw[i] && n + 1 < len; i++) {
 +		char ch = raw[i];
++		bool keep = isalnum((unsigned char)ch) || ch == '.' ||
++			    ch == '_' || (ch == '-' && n > 0);
 +
-+		name[n++] = (isalnum((unsigned char)ch) || ch == '-' ||
-+			     ch == '.' || ch == '_') ? ch : '_';
++		name[n++] = keep ? ch : '_';
 +	}
 +	name[n] = '\0';
 +}
@@ -8126,7 +8346,7 @@ index 00000000..390bdd42
 +static unsigned long long amd_md_stripe(const struct amd_ld *s,
 +					const struct amd_ld *t)
 +{
-+	unsigned long long a = amd_stripe_sectors(s), b, x, y, r;
++	unsigned long long a = amd_stripe_sectors(s), b;
 +
 +	if (s->cache_tag_size == t->cache_tag_size ||
 +	    (!amd_ld_raid0(t) &&
@@ -8134,9 +8354,7 @@ index 00000000..390bdd42
 +		return 1;
 +	b = amd_stripe_columns(t) *
 +	    (unsigned long long)max(amd_chunk_sectors(s), amd_chunk_sectors(t));
-+	for (x = a, y = b; y; x = y, y = r)
-+		r = x % y;
-+	return a / x * b;
++	return a / GCD(a, b) * b;
 +}
 +
 +/*
@@ -8932,9 +9150,8 @@ index 00000000..390bdd42
 + * backwards (amd_data_up), from the end.  Where md can go on from
 + * (amd_md_stripe): the AMD driver's regions of a RAID0 to another chunk
 + * may end within a stripe md moves (amd_move_size).  md copies the part of
-+ * it below the mark (backwards: above) again, from where its data still
-+ * are: the new layout lies 0x4800 sectors a data element off the old, more
-+ * than a region and a stripe.
++ * it below the mark (backwards: above) again, from where its data were -
++ * put back there first at assembly (amd_reshape_mark_back).
 + */
 +static unsigned long long amd_reshape_mark(struct amd_super *super,
 +					   struct amd_vol *v)
@@ -10297,8 +10514,8 @@ index 00000000..390bdd42
 +	 */
 +	if (!super)
 +		return NULL;
-+	if (st->force && super->packet) {
-+		amd_force_volumes(st);
++	if (st->force && subarray && super->packet) {
++		amd_force_volume(st, subarray);
 +		super = st->sb;
 +		if (!super)
 +			return NULL;
@@ -10472,7 +10689,7 @@ index 00000000..390bdd42
 +
 +/*
 + * TaskPriority (+0xA8) as the priority 1 to 10 of rcadm -C -p and -M -p:
-+ * 1 is 0x63, k 100 - 10 k, 10 is 1 (rcraid 9.3.3-00302, q26pref) - the
++ * 1 is 0x63, k 110 - 10 k, 10 is 1 (rcraid 9.3.3-00302, q26pref) - the
 + * delay RC_GenDelay @0017ee00 puts between the steps of a task; the BIOS
 + * menu writes 0x14, priority 9.  0 if it is none of them.
 + */
@@ -10481,7 +10698,7 @@ index 00000000..390bdd42
 +	int k;
 +
 +	for (k = 1; k <= 10; k++)
-+		if (delay == (k == 1 ? 0x63u : k == 10 ? 1u : 100u - 10 * k))
++		if (delay == (k == 1 ? 0x63u : k == 10 ? 1u : 110u - 10 * k))
 +			return k;
 +	return 0;
 +}
@@ -10494,7 +10711,7 @@ index 00000000..390bdd42
 +	char name[AMD_NAME_LEN + 1], nbuf[64];
 +	const char *state;
 +	unsigned int from;
-+	int i, uuid[4];
++	int i, prio, uuid[4];
 +
 +	amd_volume_uuid(super, vol, uuid);
 +	amd_volume_name(ld, name, sizeof(name));
@@ -10613,9 +10830,9 @@ index 00000000..390bdd42
 +			printf("     AMD Prefer Read : any mirror\n");
 +	}
 +	/* how fast the AMD driver runs its tasks (RC_GenDelay, amd_task_priority) */
-+	if (amd_task_priority(__le32_to_cpu(ld->task_priority)))
-+		printf("   AMD Task Priority : %d of 10 (0x%x)\n",
-+		       amd_task_priority(__le32_to_cpu(ld->task_priority)),
++	prio = amd_task_priority(__le32_to_cpu(ld->task_priority));
++	if (prio)
++		printf("   AMD Task Priority : %d of 10 (0x%x)\n", prio,
 +		       __le32_to_cpu(ld->task_priority));
 +	else
 +		printf("   AMD Task Priority : 0x%x\n",
@@ -11980,6 +12197,7 @@ index 00000000..390bdd42
 +	struct amd_super *super = st->sb;
 +	struct amd_metadata *md = amd_alloc(AMD_SECTOR);
 +	int fd = -1, i, rv = 0, table, relabel = 0, nonraid = 0;
++	const char *undo = NULL;
 +	struct stat stb;
 +
 +	super->add_id = 0;
@@ -12058,15 +12276,13 @@ index 00000000..390bdd42
 +				  AMD_DEV_RAIDCORE_DISK;
 +		}
 +	}
-+	if (nonraid) {
-+		if (amd_add_holds_data(super, fd, subdev,
-+				       "a non-RAID disk of the AMD RAID configuration, wipe it first"))
-+			goto out;
 +	/* a wiped label may have been followed by new data */
-+	} else if ((!super->add_id || relabel) && !st->force &&
-+		   amd_add_holds_data(super, fd, subdev, "--force wipes it")) {
++	if (nonraid)
++		undo = "a non-RAID disk of the AMD RAID configuration, wipe it first";
++	else if ((!super->add_id || relabel) && !st->force)
++		undo = "--force wipes it";
++	if (undo && amd_add_holds_data(super, fd, subdev, undo))
 +		goto out;
-+	}
 +	/* a disk new to the configuration takes one more PD record */
 +	if (!super->add_id && super->npd >= AMD_MAX_PD) {
 +		pr_err("the AMD RAID configuration has %d device records, as many as mdadm reads: not adding %s\n",
@@ -12097,26 +12313,42 @@ index 00000000..390bdd42
 +}
 +
 +/*
++ * The map of running container @devnm takes its new UUID, @uuid, under the
++ * map lock.  That is one per process and not nested (mapfile.c): if the
++ * caller holds it - Manage_add() until the disk is in, Create's add_disks()
++ * as another handler's write_init_super wipes a disk (Kill) - taking and
++ * dropping it here would drop the caller's.
++ */
++static void amd_map_container_uuid(char *devnm, int uuid[4])
++{
++	struct map_ent *map = NULL, *me;
++	bool locked = map_locked();
++
++	if (!locked)
++		map_lock(&map);
++	me = map_by_devnm(&map, devnm);
++	if (me)
++		amd_map_set_uuid(&map, me, uuid);
++	if (locked)
++		map_free(map);
++	else
++		map_unlock(&map);
++}
++
++/*
 + * The container UUID comes from its lowest DeviceID (AMD records no ID of
 + * the disk set, see amd_container_uuid): a disk added with a lower one
 + * changes it.  Keep the map of the running container in step and say so -
-+ * an mdadm.conf that names the container by UUID needs the new one.  The
-+ * map is locked: we are called from add_to_super through Manage_add(),
-+ * which holds the map lock (one per process, mapfile.c) until the disk is
-+ * in - taking and dropping it here would drop Manage's.
++ * an mdadm.conf that names the container by UUID needs the new one.
 + */
 +static void amd_new_container_uuid(struct supertype *st, __u64 id,
 +				   const char *name)
 +{
-+	struct map_ent *map = NULL, *me;
 +	char buf[64];
 +	int uuid[4];
 +
 +	amd_uuid("container", AMD_SERIAL, id, uuid);
-+	me = map_by_devnm(&map, st->container_devnm);
-+	if (me)
-+		amd_map_set_uuid(&map, me, uuid);
-+	map_free(map);
++	amd_map_container_uuid(st->container_devnm, uuid);
 +	pr_err("%s has the lowest DeviceID now: the container UUID becomes %s (update mdadm.conf if it names the container)\n",
 +	       name, amd_uuid_text(uuid, buf));
 +}
@@ -13553,10 +13785,10 @@ index 00000000..390bdd42
 + * whole disk at its first write (RAIDCoreDxe 9.3.3-00277, q26free), the
 + * AMD driver for Windows so at boot with a NOT_INITIALIZE PD (rcraid.sys
 + * 9.3.3.218, q26win), a disk whose label was wiped too, and the RAIDCore
-+ * disk the disk is now
-+ * would otherwise lie under a Legacy array - the BIOS and the AMD drivers
-+ * would offer that to the OS.  As AMD's Initialize drops it (rcblob
-+ * RC_InitializeDevice @00168810, the disk's Legacy LD deleted first).
++ * disk it is now would otherwise lie under a Legacy array - the BIOS and
++ * the AMD drivers would offer that to the OS.  As AMD's Initialize drops
++ * it (rcblob RC_InitializeDevice @00168810, the disk's Legacy LD deleted
++ * first).
 + */
 +static void amd_drop_legacy_of(struct amd_super *super, __u64 id)
 +{
@@ -13678,22 +13910,26 @@ index 00000000..390bdd42
 + * The write cache of disk @major:@minor as its label has it, off or on
 + * (AMD_DF_*), as the AMD driver sets it each time it starts (rcraid
 + * 9.3.3-00302): off, the disk would lose what it holds with the power.
-+ * Through sd, cache_type "write through" or "write back" (MODE SELECT,
-+ * SET FEATURES for ATA): sd then sends the flushes the cache needs, and
-+ * only those.  A cache as the disk has it (a new label) is left alone, as
-+ * the AMD driver leaves it; so are read-ahead, which the kernel has no
-+ * setting for (hdparm -A), NVMe, which has no scsi_disk and which AMD
-+ * lets nobody set, and a disk sd says has no cache ("none").  managemon:
-+ * sd waits for the disk.
++ * Through sd's cache_type (MODE SELECT, SET FEATURES for ATA): sd then
++ * sends the flushes the cache needs, and only those.  Its four types are
++ * the WCE and RCD bits (sd.c sd_cache_types): only WCE is set, the read
++ * cache stays as it is.  A cache as the disk has it (a new label) is left
++ * alone, as the AMD driver leaves it; so are read-ahead, which the kernel
++ * has no setting for (hdparm -A), and NVMe, which has no scsi_disk and
++ * which AMD lets nobody set.  managemon: sd waits for the disk.
 + */
 +static void amd_disk_cache_set(int major, int minor, __u32 features)
 +{
++	/* sd_cache_types: bit 1 WCE, bit 0 RCD (read cache disabled) */
++	static const char *const types[] = {
++		"write through", "none", "write back",
++		"write back, no read (daft)"
++	};
 +	int on = (features & AMD_DF_WRITE_CACHE) != 0;
-+	const char *want = on ? "write back" : "write through";
-+	/* now the other way: "write back" may go on ", no read (daft)" */
-+	const char *other = on ? "write through" : "write back";
 +	char path[PATH_MAX], buf[32], *kname;
++	const char *want;
 +	struct dirent *de;
++	unsigned int ct;
 +	DIR *dir;
 +	int fd;
 +
@@ -13710,9 +13946,13 @@ index 00000000..390bdd42
 +		snprintf(path + strlen(path), sizeof(path) - strlen(path),
 +			 "/%s/cache_type", de->d_name);
 +	closedir(dir);
-+	if (!de || load_sys(path, buf, sizeof(buf)) != 0 ||
-+	    strncmp(buf, other, strlen(other)) != 0)
++	if (!de || load_sys(path, buf, sizeof(buf)) != 0)
 +		return;
++	for (ct = 0; ct < ARRAY_SIZE(types) && strcmp(buf, types[ct]); ct++)
++		;
++	if (ct == ARRAY_SIZE(types) || !!(ct & 2) == on)
++		return;
++	want = types[(ct & 1) | (on ? 2 : 0)];
 +	kname = devid2kname(makedev(major, minor));
 +	fd = open(path, O_WRONLY);
 +	if (fd >= 0 && write_attr(want, fd) == MDADM_STATUS_SUCCESS)
@@ -15489,6 +15729,59 @@ index 00000000..390bdd42
 +}
 +
 +/*
++ * Is @dev in sync now - read again, not as the monitor read it this pass?
++ * md sets In_sync on a replacement before Faulty on the member it replaces
++ * (raid1/raid10/raid5 *_spare_active), and the monitor reads the spare
++ * first (managemon adds a device at the head of a->info.devs): a pass that
++ * reads between the two sees the member failed and the spare not in sync.
++ */
++static bool amd_dev_insync_now(const struct mdinfo *dev)
++{
++	char buf[SYSFS_MAX_BUF_SIZE], *cp;
++	ssize_t n;
++
++	if (!is_fd_valid(dev->state_fd))
++		return false;
++	n = pread(dev->state_fd, buf, sizeof(buf) - 1, 0);
++	if (n <= 0)
++		return false;
++	buf[n] = '\0';
++	for (cp = buf; cp; cp = strchr(cp, ','), cp = cp ? cp + 1 : NULL)
++		if (sysfs_attr_match(cp, map_memb_state(MEMB_STATE_IN_SYNC)))
++			return true;
++	return false;
++}
++
++/*
++ * The replacement of member n of @v goes, as a rebuild whose target md
++ * failed: the rebuild recorded ends FAILED, and the member is in service
++ * again unless md has failed it too - md kept it in sync all along.
++ */
++static void amd_replace_drop(struct active_array *a, struct amd_vol *v)
++{
++	struct amd_super *super = a->container->sb;
++	int n = v->mon.rebuild_slot;
++	struct mdinfo *member = amd_disk_dev(super, a,
++					     __le64_to_cpu(v->el[n].id.id));
++
++	v->mon.rebuilding = 0;
++	v->mon.replacing = 0;
++	if (amd_rebuild_slot(v) == n) {
++		v->mon.rebuild_recorded = 0;
++		v->mon.tlog_dirty = 2;
++		amd_ld_clear_transform(v->ld);
++		amd_end_transform(super, a->info.container_member,
++				  __le32_to_cpu(v->ld->transform_type),
++				  AMD_TRANSFORM_FAILED);
++	}
++	if (!member || (member->curr_state & DS_FAULTY))
++		return;
++	v->el[n].flags &= ~__cpu_to_le32(AMD_ELEMENT_OFFLINE);
++	v->ld->state = __cpu_to_le32(amd_volume_state(super, v));
++	super->config_dirty = 1;
++}
++
++/*
 + * md's two devices in the slot of @v whose member it replaces (mdadm
 + * --replace, recorded as a rebuild: amd_spare_update): the member, and the
 + * spare md recovers as its replacement - told apart by their own states,
@@ -15516,23 +15809,9 @@ index 00000000..390bdd42
 +		d = amd_find_disk(super, id);
 +		if (d)
 +			amd_md_failed(super, d);
-+		v->mon.rebuilding = 0;
-+		v->mon.replacing = 0;
-+		if (amd_rebuild_slot(v) == n) {
-+			v->mon.rebuild_recorded = 0;
-+			v->mon.tlog_dirty = 2;
-+			amd_ld_clear_transform(v->ld);
-+			amd_end_transform(super, vol,
-+					  __le32_to_cpu(v->ld->transform_type),
-+					  AMD_TRANSFORM_FAILED);
-+		}
 +		amd_kmsg("subarray-%d: md failed disk %016llx replacing member %d: the replacement dropped",
 +			 vol, (unsigned long long)id, n);
-+		if (!member || (member->curr_state & DS_FAULTY))
-+			return;
-+		v->el[n].flags &= ~__cpu_to_le32(AMD_ELEMENT_OFFLINE);
-+		v->ld->state = __cpu_to_le32(amd_volume_state(super, v));
-+		super->config_dirty = 1;
++		amd_replace_drop(a, v);
 +		return;
 +	}
 +	if (spare && (spare->curr_state & DS_INSYNC)) {
@@ -15542,6 +15821,9 @@ index 00000000..390bdd42
 +		return;
 +	}
 +	if (member && (member->curr_state & DS_FAULTY) && !amd_slot_failed(v, n)) {
++		/* the end of the replacement, read halfway: the next pass has it */
++		if (spare && amd_dev_insync_now(spare))
++			return;
 +		v->el[n].flags = (v->el[n].flags & ~__cpu_to_le32(AMD_ELEMENT_MISSING)) |
 +				 __cpu_to_le32(AMD_ELEMENT_FAILED);
 +		super->config_dirty = 1;
@@ -15551,6 +15833,52 @@ index 00000000..390bdd42
 +		amd_kmsg("subarray-%d: member %d failed while replaced: md goes on with disk %016llx",
 +			 vol, n, (unsigned long long)id);
 +	}
++}
++
++/*
++ * Member @m of @v failed while md replaces member n (mdadm --replace).  md
++ * goes on with n's disk, in sync all along, but the packet has it offline
++ * (amd_spare_update): with @m out too, a volume that cannot do without n
++ * would be recorded offline - to the AMD driver, the BIOS and the next
++ * assembly alike - its data whole.  The replacement goes instead, as when
++ * md fails its spare (amd_replace_step), and md is to drop the spare: else
++ * it would end the replacement and fail the member the packet has.
++ * md is frozen first: it restarts the copy as @m fails, and the copy of
++ * raid1, raid10 and raid5 does not wait for @m to be unblocked, so the
++ * spare may be in sync by now - the slot's member then, and md_error() on
++ * it would fail the volume (MD_BROKEN: writes fail).  Such an end is
++ * recorded instead.  md completes no write until the monitor unblocks @m,
++ * after the packet is written; it unfreezes md then too.  The spare's disk
++ * is not failed: md may rebuild @m onto it.
++ */
++static void amd_replace_lost(struct active_array *a, struct amd_vol *v,
++			     int m)
++{
++	struct amd_super *super = a->container->sb;
++	int vol = a->info.container_member, n = v->mon.rebuild_slot;
++	__u64 id = __le64_to_cpu(v->mon.rebuild_el.id.id);
++	struct mdinfo *spare;
++
++	if (amd_volume_state(super, v) != AMD_LD_STATE_OFFLINE)
++		return;
++	if (sysfs_set_str(&a->info, NULL, "sync_action", "frozen") != 0) {
++		amd_kmsg("subarray-%d: member %d failed while member %d is replaced, and md cannot be frozen: the volume recorded offline",
++			 vol, m, n);
++		return;
++	}
++	a->next_action = idle;
++	spare = amd_disk_dev(super, a, id);
++	if (spare && amd_dev_insync_now(spare)) {
++		v->mon.rebuild_done = 1;	/* recorded by amd_sync_metadata */
++		return;
++	}
++	if (spare && sysfs_set_memb_state_fd(spare->state_fd, MEMB_STATE_FAULTY,
++					     NULL) != MDADM_STATUS_SUCCESS)
++		amd_kmsg("subarray-%d: md did not drop disk %016llx replacing member %d",
++			 vol, (unsigned long long)id, n);
++	amd_kmsg("subarray-%d: member %d failed while member %d is replaced: the replacement dropped, member %d in service again",
++		 vol, m, n, n);
++	amd_replace_drop(a, v);
 +}
 +
 +static void amd_set_disk(struct active_array *a, int n, int state)
@@ -15624,9 +15952,12 @@ index 00000000..390bdd42
 +		if (dev && !(dev->curr_state & DS_FAULTY))
 +			return;
 +	}
-+	if (amd_fail_element(super, v, n, AMD_ELEMENT_FAILED))
++	if (amd_fail_element(super, v, n, AMD_ELEMENT_FAILED)) {
 +		dprintf("array %d member %d failed\n",
 +			a->info.container_member, n);
++		if (v->mon.rebuilding && v->mon.replacing)
++			amd_replace_lost(a, v, n);
++	}
 +	d = amd_find_disk(super, __le64_to_cpu(v->el[n].id.id));
 +	if (d)
 +		amd_md_failed(super, d);
@@ -16052,7 +16383,10 @@ index 00000000..390bdd42
 + * The md arrays of the volumes after @u->vol of container @st, into @u.
 + * Not while mdadm reshapes one: the reshape holds its number (mdadm
 + * --grow, manage_reshape_amd) and writes its metadata_version back as it
-+ * ends (Grow.c unfreeze_container).  0, or 1 (said here).
++ * ends (Grow.c unfreeze_container).  Nor if the volume itself runs now:
++ * Kill_subarray looked before the map lock, and mdadm -I or -A, which
++ * takes it, may have started it since - its LD would go from under md and
++ * the next md take its number.  0, or 1 (said here).
 + */
 +static int amd_kill_mds(struct supertype *st, struct amd_update_kill *u)
 +{
@@ -16063,9 +16397,13 @@ index 00000000..390bdd42
 +	for (e = mdstat; e && !rv; e = e->next) {
 +		if (!is_container_member(e, st->devnm) ||
 +		    parse_num(&n, to_subarray(e, st->devnm)) != 0 ||
-+		    n <= u->vol)
++		    n < u->vol)
 +			continue;
-+		if (n >= super->nvol || u->nmd >= AMD_MAX_VOL) {
++		if (n == u->vol) {
++			pr_err("subarray-%d runs (%s) now: not deleting it\n",
++			       n, e->devnm);
++			rv = 1;
++		} else if (n >= super->nvol || u->nmd >= AMD_MAX_VOL) {
 +			pr_err("%s runs subarray-%d, which %s does not have\n",
 +			       e->devnm, n, st->devnm);
 +			rv = 1;
@@ -16118,11 +16456,12 @@ index 00000000..390bdd42
 +}
 +
 +/*
-+ * mdadm --kill-subarray: the volume is stopped (Kill_subarray checks).  The
-+ * later ones move down a place, the md arrays that run them too: under the
-+ * map lock, no mdadm assembles or creates a volume meanwhile, and with the
-+ * container open O_EXCL (open_subarray), none reshapes one.  A Legacy LD
-+ * (a disk with data) is no subarray (amd_parse_packet).
++ * mdadm --kill-subarray: the volume is stopped (Kill_subarray checks, and
++ * amd_kill_mds again under the map lock).  The later ones move down a
++ * place, the md arrays that run them too: under the map lock, no mdadm
++ * assembles or creates a volume meanwhile, and with the container open
++ * O_EXCL (open_subarray), none reshapes one.  A Legacy LD (a disk with
++ * data) is no subarray (amd_parse_packet).
 + */
 +static int kill_subarray_amd(struct supertype *st, char *subarray_id)
 +{
@@ -16270,75 +16609,79 @@ index 00000000..390bdd42
 +}
 +
 +/*
-+ * mdadm -A --force (st->force, Assemble.c): each volume of the container
-+ * that does not run and cannot get the members it needs back in service
-+ * (amd_force_slots), recorded before md is given the volume - by mdmon if
-+ * it runs for the container, else here, the container held O_EXCL as
-+ * Kill_subarray holds it - so that mdmon, the BIOS and the AMD drivers see
-+ * the volume as md runs it.  The container is read again then.
++ * mdadm -A --force (st->force, Assemble.c) of volume @subarray: if it does
++ * not run and cannot get the members it needs back in service
++ * (amd_force_slots), they are recorded so before md is given the volume -
++ * by mdmon if it runs for the container, else here, the container held
++ * O_EXCL as Kill_subarray holds it - so that mdmon, the BIOS and the AMD
++ * drivers see the volume as md runs it.  The container is read again then.
++ * Only the volume asked for: the others of the container stay as they are.
 + */
-+static void amd_force_volumes(struct supertype *st)
++static void amd_force_volume(struct supertype *st, char *subarray)
 +{
 +	struct amd_super *super = st->sb;
 +	int mdmon = mdmon_running(st->container_devnm);
-+	int vol, i, fd = -1, tried = 0;
 +	struct amd_update_recover u;
-+	char sub[16];
++	int vol, i, fd = -1;
++	struct amd_vol *v;
++	char *ep;
 +
-+	for (vol = 0; vol < super->nvol; vol++) {
-+		struct amd_vol *v = &super->vol[vol];
-+
-+		snprintf(sub, sizeof(sub), "%d", vol);
-+		if (is_subarray_active(sub, st->container_devnm))
-+			continue;
-+		memset(&u, 0, sizeof(u));
-+		u.slots = amd_force_slots(super, v);
-+		if (!u.slots)
-+			continue;
-+		if (!mdmon && !tried) {
-+			fd = open_dev_excl(st->container_devnm);
-+			if (!is_fd_valid(fd)) {
-+				pr_err("/dev/%s is busy: no member forced back into its volumes\n",
-+				       st->container_devnm);
-+				return;
-+			}
-+		}
-+		tried = 1;
-+		for (i = 0; i < v->nel; i++) {
-+			struct amd_disk *d = amd_find_disk(super,
-+					__le64_to_cpu(v->el[i].id.id));
-+			char *name;
-+
-+			if (!(u.slots & (1ULL << i)) || !d)
-+				continue;
-+			name = map_dev(d->major, d->minor, 0);
-+			pr_err("subarray-%d: member %d (%s), recorded %s, back in service (--force)\n",
-+			       vol, i, name ? name : "its disk",
-+			       __le32_to_cpu(v->el[i].flags) & AMD_ELEMENT_FAILED ?
-+			       "failed" : "missing");
-+		}
-+		u.type = AMD_UPDATE_RECOVER;
-+		u.vol = vol;
-+		u.id = __le64_to_cpu(v->ld->id.id);
-+		if (mdmon) {
-+			struct amd_update_recover *m = xmalloc(sizeof(*m));
-+
-+			*m = u;
-+			st->update_tail = &st->updates;
-+			append_metadata_update(st, m, sizeof(*m));
-+			if (amd_mdmon_recorded(st, amd_recovered, &u) > 0)
-+				pr_err("mdmon did not record subarray-%d (see dmesg)\n",
-+				       vol);
-+		} else {
-+			amd_recover_slots(super, v, u.slots);
-+		}
-+	}
-+	if (!tried)
++	vol = strtol(subarray, &ep, 10);
++	if (*ep || vol < 0 || vol >= super->nvol ||
++	    is_subarray_active(subarray, st->container_devnm))
++		return;
++	v = &super->vol[vol];
++	memset(&u, 0, sizeof(u));
++	u.slots = amd_force_slots(super, v);
++	if (!u.slots)
 +		return;
 +	if (!mdmon) {
++		fd = open_dev_excl(st->container_devnm);
++		if (!is_fd_valid(fd)) {
++			pr_err("/dev/%s is busy: no member forced back into subarray-%d\n",
++			       st->container_devnm, vol);
++			return;
++		}
++		/* read before O_EXCL: written over another mdadm's record */
++		if (amd_config_changed(super)) {
++			pr_err("the AMD RAID configuration changed since it was read (another mdadm?): no member forced back into subarray-%d\n",
++			       vol);
++			close(fd);
++			return;
++		}
++	}
++	for (i = 0; i < v->nel; i++) {
++		struct amd_disk *d = amd_find_disk(super,
++				__le64_to_cpu(v->el[i].id.id));
++		char *name;
++
++		if (!(u.slots & (1ULL << i)) || !d)
++			continue;
++		name = map_dev(d->major, d->minor, 0);
++		pr_err("subarray-%d: member %d (%s), recorded %s, back in service (--force)\n",
++		       vol, i, name ? name : "its disk",
++		       __le32_to_cpu(v->el[i].flags) & AMD_ELEMENT_FAILED ?
++		       "failed" : "missing");
++	}
++	u.type = AMD_UPDATE_RECOVER;
++	u.vol = vol;
++	u.id = __le64_to_cpu(v->ld->id.id);
++	if (mdmon) {
++		struct amd_update_recover *m = xmalloc(sizeof(*m));
++
++		*m = u;
++		st->update_tail = &st->updates;
++		append_metadata_update(st, m, sizeof(*m));
++		if (amd_mdmon_recorded(st, amd_recovered, &u) > 0)
++			pr_err("mdmon did not record subarray-%d (see dmesg)\n",
++			       vol);
++	} else {
++		amd_recover_slots(super, v, u.slots);
 +		super->legacy_checked = 1;
 +		amd_repair_legacy(super, 1);	/* as -C does: see amd_repair_legacy */
-+		amd_write_changed(super);
++		if (amd_write_changed(super) != 0)
++			pr_err("subarray-%d: no member forced back after all\n",
++			       vol);
 +		close(fd);
 +	}
 +	/* what is on the disks now, recorded or not */
@@ -16350,7 +16693,7 @@ index 00000000..390bdd42
 +
 +/*
 + * RECOVER (monitor): members mdadm -A --force puts back in service before
-+ * it starts the volume (amd_force_volumes).  Not if the volume runs, nor if
++ * it starts the volume (amd_force_volume).  Not if the volume runs, nor if
 + * it or the members changed meanwhile: the kernel log says so, and mdadm
 + * finds them still out of service (amd_mdmon_recorded).
 + */
@@ -18028,19 +18371,18 @@ index 00000000..390bdd42
 +}
 +
 +/*
-+ * The data of the stripe of the LD made at volume sector @start, where
-+ * the LD the migration of @v starts from still has them - in place, on
-+ * the same disks (amd_disks_shape) -, into @buf: the stripes of the old
-+ * layout over it read whole.  0, or -1.
++ * Volume sectors @start to @start + @len of LD @s into @buf: the stripes
++ * of @s over them read whole (@fds by element: the elements of an LD a
++ * migration starts from are those of the LD made, on the same disks,
++ * amd_disks_shape).  0, or -1.
 + */
-+static int amd_old_stripe_get(const struct amd_vol *v, const int *fds,
-+			      unsigned long long start, char *buf)
++static int amd_range_get(const struct amd_ld *s, const int *fds,
++			 unsigned long long start, unsigned long long len,
++			 char *buf)
 +{
-+	const struct amd_ld *s = v->ld;
 +	unsigned long long ss = amd_stripe_sectors(s);
-+	unsigned long long ts = amd_stripe_sectors(v->link);
 +	unsigned long long from = start / ss * ss;
-+	unsigned long long to = (start + ts + ss - 1) / ss * ss, at;
++	unsigned long long to = (start + len + ss - 1) / ss * ss, at;
 +	char *tmp = amd_alloc((to - from) * AMD_SECTOR +
 +			      amd_ld_nel(s) * amd_chunk_sectors(s) * AMD_SECTOR);
 +	int rv = -1;
@@ -18051,11 +18393,23 @@ index 00000000..390bdd42
 +		if (amd_stripe_io(s, fds, at, tmp + (at - from) * AMD_SECTOR,
 +				  0, 1) != 0)
 +			goto out;
-+	memcpy(buf, tmp + (start - from) * AMD_SECTOR, ts * AMD_SECTOR);
++	memcpy(buf, tmp + (start - from) * AMD_SECTOR, len * AMD_SECTOR);
 +	rv = 0;
 +out:
 +	free(tmp);
 +	return rv;
++}
++
++/*
++ * The data of the stripe of the LD made at volume sector @start, where
++ * the LD the migration of @v starts from still has them - in place, on
++ * the same disks (amd_disks_shape) -, into @buf.  0, or -1.
++ */
++static int amd_old_stripe_get(const struct amd_vol *v, const int *fds,
++			      unsigned long long start, char *buf)
++{
++	return amd_range_get(v->ld, fds, start, amd_stripe_sectors(v->link),
++			     buf);
 +}
 +
 +/*
@@ -18496,6 +18850,88 @@ index 00000000..390bdd42
 +}
 +
 +/*
++ * amd_reshape_mark_back: volume sectors @from to @to of @v back where the
++ * LD the migration starts from has them, from the LD made - each stripe of
++ * the old layout over them read whole, the part in the range taken from
++ * the new layout, written whole (a RAID5's parity anew) -, flushed.  0, 1
++ * if an element is missing (nothing written), or -1.
++ */
++static int amd_move_back(struct amd_super *super, struct amd_vol *v,
++			 unsigned long long from, unsigned long long to)
++{
++	const struct amd_ld *s = v->ld;
++	unsigned long long ss = amd_stripe_sectors(s), at, lo, hi;
++	int fds[AMD_MAX_PD], i, rv = -1;
++	char *stripe = amd_alloc((ss + amd_ld_nel(s) * amd_chunk_sectors(s)) *
++				 AMD_SECTOR);
++	char *part = amd_alloc(ss * AMD_SECTOR);
++
++	amd_get_fds(super, v->link, fds);
++	if (!stripe || !part)
++		goto out;
++	for (i = 0; i < amd_ld_nel(v->link); i++)
++		if (!is_fd_valid(fds[i])) {
++			rv = 1;
++			goto out;
++		}
++	for (at = from / ss * ss; at < to; at += ss) {
++		lo = max(at, from);
++		hi = min(at + ss, to);
++		if (amd_stripe_io(s, fds, at, stripe, 0, 1) != 0 ||
++		    amd_range_get(v->link, fds, lo, hi - lo, part) != 0)
++			goto out;
++		memcpy(stripe + (lo - at) * AMD_SECTOR, part,
++		       (hi - lo) * AMD_SECTOR);
++		if (amd_stripe_io(s, fds, at, stripe, 0, 0) != 0)
++			goto out;
++	}
++	rv = amd_sync_fds(v->link, fds);
++out:
++	amd_put_fds(super, v->link, fds);
++	free(stripe);
++	free(part);
++	return rv;
++}
++
++/*
++ * recover_backup_amd: the AMD driver's mark in the log of a migration to
++ * another chunk within a stripe md moves (amd_reshape_mark) - md goes on
++ * from that stripe's start (backwards: its end) and copies the part the
++ * AMD driver has moved again, from where its data were.  But the AMD
++ * driver writes a region it has moved to the new layout only (so does
++ * manage_reshape_amd let md), and what it was given there since is not
++ * where they were: copied again, it would be lost (rcraid 9.3.3-00302 went
++ * on with a migration of ours, written to there, power cut: q32e1).  That
++ * part goes back there first, from the new layout, then the log has md's
++ * mark: copied again by md or the AMD driver, after a crash too, the data
++ * are the same from either place.  Stopped before the log, the log still
++ * has the AMD driver's mark, the new layout is as it was, the part goes
++ * back again.  Its old place is no one's but its own: the new layout lies
++ * 0x4800 sectors a data element off the old, more than a stripe.  0, or 1
++ * if that cannot be done: the volume is not started.
++ */
++static int amd_reshape_mark_back(struct amd_super *super, int vol)
++{
++	struct amd_vol *v = &super->vol[vol];
++	unsigned long long mark = amd_tlog_scan(super, v, v->link,
++						AMD_TRANSFORM_NORMAL, 1);
++	unsigned long long md = amd_reshape_mark(super, v);
++
++	/* no log: nothing moved yet (backwards md goes on from the end) */
++	if (!mark || mark == md)
++		return 0;
++	if (amd_move_back(super, v, min(mark, md), max(mark, md)) != 0 ||
++	    amd_tlog_write(super, v, v->link, 0, md, AMD_TRANSFORM_NORMAL) != 0) {
++		pr_err("subarray-%d: cannot put what the AMD driver moved between %llu and %llu back where it was, for md to go on from %llu\n",
++		       vol, min(mark, md), max(mark, md), md);
++		return 1;
++	}
++	pr_err("subarray-%d: what the AMD driver moved between %llu and %llu put back where it was: md goes on from %llu, where stripes of both layouts end\n",
++	       vol, min(mark, md), max(mark, md), md);
++	return 0;
++}
++
++/*
 + * Assembly of a volume md reshapes onto more disks (Assemble.c
 + * restore_backup), before md runs it: data moving down, nothing to
 + * restore - md moves them out of its own way (data_offset), the transform
@@ -18512,7 +18948,8 @@ index 00000000..390bdd42
 + * it).  The stripes are written while the volume is assembled, before md
 + * runs it.  1 if that cannot be done: the volume is not started.  Data
 + * moving back up (amd_data_up) never overwrite their own old place:
-+ * nothing to restore either.
++ * nothing to restore either.  Down or up, but for what the AMD driver
++ * moved of a stripe md moves again (amd_reshape_mark_back).
 + */
 +static int recover_backup_amd(struct supertype *st, struct mdinfo *info)
 +{
@@ -18527,10 +18964,11 @@ index 00000000..390bdd42
 +	if (!super || vol < 0 || vol >= super->nvol)
 +		return 0;
 +	v = &super->vol[vol];
-+	if (v->grow != AMD_GROW_RESHAPE || amd_transform_copied(v) ||
-+	    !amd_data_gap(amd_ld_elements(v->ld), AMD_MIB) ||
-+	    amd_data_up(v->ld, v->link))
++	if (v->grow != AMD_GROW_RESHAPE || amd_transform_copied(v))
 +		return 0;
++	if (!amd_data_gap(amd_ld_elements(v->ld), AMD_MIB) ||
++	    amd_data_up(v->ld, v->link))
++		return amd_reshape_mark_back(super, vol);
 +	end = amd_log_data_range(v->ld, v->link);
 +	mark = amd_tlog_pick(super, v, v->link, AMD_TRANSFORM_NORMAL, 1, &log);
 +	/*
@@ -20251,11 +20689,14 @@ index 00000000..390bdd42
 +	 * same, until the spare is (amd_replace_step).
 +	 */
 +	if (u->slot < v->nel && amd_slot_usable(v, u->slot) &&
-+	    amd_fail_element(super, v, u->slot, AMD_ELEMENT_OFFLINE))
-+		amd_kmsg(u->replace ?
-+			 "subarray-%d: member %d is replaced, recorded as a rebuild: offline first" :
-+			 "subarray-%d: member %d is rebuilt, recorded as offline first",
-+			 u->vol, u->slot);
++	    amd_fail_element(super, v, u->slot, AMD_ELEMENT_OFFLINE)) {
++		if (u->replace)
++			amd_kmsg("subarray-%d: member %d is replaced, recorded as a rebuild: offline first",
++				 u->vol, u->slot);
++		else
++			amd_kmsg("subarray-%d: member %d is rebuilt, recorded as offline first",
++				 u->vol, u->slot);
++	}
 +	v->mon.rebuilding = 1;
 +	v->mon.replacing = u->replace;
 +	v->mon.with_spare = 0;	/* --with is for the next replacement only */
@@ -21363,10 +21804,16 @@ index 00000000..390bdd42
 +	/*
 +	 * Read and written under the exclusive open of the container that
 +	 * Create, Kill and Update_subarray write under: none of them
-+	 * writes in between.
++	 * writes in between.  The caller found no mdmon before that open:
++	 * one started meanwhile (another mdadm's mdmon_take_array) would
++	 * write its own copy back over ours.
 +	 */
 +	fd = open_dev_excl(st->container_devnm);
-+	if (is_fd_valid(fd) && tst->ss->load_container(tst, fd, NULL) == 0) {
++	if (is_fd_valid(fd) && mdmon_running(st->container_devnm))
++		pr_err("mdmon started for /dev/%s meanwhile: nothing written, try again\n",
++		       st->container_devnm);
++	else if (is_fd_valid(fd) &&
++		 tst->ss->load_container(tst, fd, NULL) == 0) {
 +		for (mu = st->updates; mu; mu = mu->next)
 +			refused |= amd_apply_one(tst->sb, mu);
 +		amd_repair_legacy(tst->sb, 1);	/* as -C does */
@@ -21505,10 +21952,7 @@ index 00000000..390bdd42
 +	u.type = AMD_UPDATE_ROLE;
 +	u.vol = -1;
 +	u.add = add;
-+	for (d = super->disks; d; d = d->next)
-+		if (!d->removed && d->major == (int)major(stb.st_rdev) &&
-+		    d->minor == (int)minor(stb.st_rdev))
-+			break;
++	d = amd_devt_disk(super, major(stb.st_rdev), minor(stb.st_rdev));
 +
 +	if (subarray) {
 +		vol = strtoul(subarray, &ep, 10);
@@ -21580,7 +22024,6 @@ index 00000000..390bdd42
 +static void amd_forgot_lowest(struct supertype *st, char *devnm)
 +{
 +	struct supertype *tst = dup_super(st);
-+	struct map_ent *map = NULL, *me;
 +	int fd, uuid[4];
 +	__u64 id = 0;
 +	char buf[64];
@@ -21595,11 +22038,7 @@ index 00000000..390bdd42
 +	if (!id)
 +		return;
 +	amd_uuid("container", AMD_SERIAL, id, uuid);
-+	map_lock(&map);
-+	me = map_by_devnm(&map, devnm);
-+	if (me)
-+		amd_map_set_uuid(&map, me, uuid);
-+	map_unlock(&map);
++	amd_map_container_uuid(devnm, uuid);
 +	pr_err("the UUID of container /dev/%s becomes %s (update mdadm.conf if it names the container)\n",
 +	       devnm, amd_uuid_text(uuid, buf));
 +}
@@ -21776,10 +22215,7 @@ index 00000000..390bdd42
 +	if (*ep || ep == subarray || vol >= (unsigned long)super->nvol)
 +		goto out;
 +	v = &super->vol[vol];
-+	for (d = super->disks; d; d = d->next)
-+		if (!d->removed && d->major == (int)major(stb.st_rdev) &&
-+		    d->minor == (int)minor(stb.st_rdev))
-+			break;
++	d = amd_devt_disk(super, major(stb.st_rdev), minor(stb.st_rdev));
 +	if (!d || !amd_in_volume(v, d->device_id)) {
 +		pr_err("%s is not a member of subarray-%lu\n", name, vol);
 +		goto out;

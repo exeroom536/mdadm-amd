@@ -1,7 +1,7 @@
 From a2660af692abd659f508f760716a419dc22e4b4b Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:54 +0500
-Subject: [PATCH 025/145] managemon: try again soon to remove a faulty device
+Subject: [PATCH 025/167] managemon: try again soon to remove a faulty device
  md refused
 
 A faulty member of an external-metadata array is removed by managemon

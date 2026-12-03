@@ -1,7 +1,7 @@
 From e340c09565d37625bff45ae58709c23abaa3e92a Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 00:50:36 +0500
-Subject: [PATCH 080/145] mdadm.8: AMD: a copy of a disk
+Subject: [PATCH 080/167] mdadm.8: AMD: a copy of a disk
 
 Which of two disks with one DeviceID mdadm takes, that mdmon makes the
 copy older, and that the firmware does not read a copy in place of its

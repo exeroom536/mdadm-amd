@@ -1,0 +1,79 @@
+From e68789f10ee3dd0861e5b29548ece934400215e0 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:54:58 +0500
+Subject: [PATCH 163/167] super-amd: amd_range_get() reads any part of an LD,
+ as amd_old_stripe_get() a stripe
+
+amd_old_stripe_get() read the stripes of the old layout over one stripe
+of the new.  Moving data back to the old layout (next patch) reads a
+part of the new one that is no stripe of it.  The reading goes into
+amd_range_get(), for any part of any LD of the migration;
+amd_old_stripe_get() is a call of it.  No change in behaviour.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 31 +++++++++++++++++++++----------
+ 1 file changed, 21 insertions(+), 10 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 8d986fc0..7d47a197 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -14654,19 +14654,18 @@ static int amd_stripe_io(const struct amd_ld *ld, const int *fds,
+ }
+ 
+ /*
+- * The data of the stripe of the LD made at volume sector @start, where
+- * the LD the migration of @v starts from still has them - in place, on
+- * the same disks (amd_disks_shape) -, into @buf: the stripes of the old
+- * layout over it read whole.  0, or -1.
++ * Volume sectors @start to @start + @len of LD @s into @buf: the stripes
++ * of @s over them read whole (@fds by element: the elements of an LD a
++ * migration starts from are those of the LD made, on the same disks,
++ * amd_disks_shape).  0, or -1.
+  */
+-static int amd_old_stripe_get(const struct amd_vol *v, const int *fds,
+-			      unsigned long long start, char *buf)
++static int amd_range_get(const struct amd_ld *s, const int *fds,
++			 unsigned long long start, unsigned long long len,
++			 char *buf)
+ {
+-	const struct amd_ld *s = v->ld;
+ 	unsigned long long ss = amd_stripe_sectors(s);
+-	unsigned long long ts = amd_stripe_sectors(v->link);
+ 	unsigned long long from = start / ss * ss;
+-	unsigned long long to = (start + ts + ss - 1) / ss * ss, at;
++	unsigned long long to = (start + len + ss - 1) / ss * ss, at;
+ 	char *tmp = amd_alloc((to - from) * AMD_SECTOR +
+ 			      amd_ld_nel(s) * amd_chunk_sectors(s) * AMD_SECTOR);
+ 	int rv = -1;
+@@ -14677,13 +14676,25 @@ static int amd_old_stripe_get(const struct amd_vol *v, const int *fds,
+ 		if (amd_stripe_io(s, fds, at, tmp + (at - from) * AMD_SECTOR,
+ 				  0, 1) != 0)
+ 			goto out;
+-	memcpy(buf, tmp + (start - from) * AMD_SECTOR, ts * AMD_SECTOR);
++	memcpy(buf, tmp + (start - from) * AMD_SECTOR, len * AMD_SECTOR);
+ 	rv = 0;
+ out:
+ 	free(tmp);
+ 	return rv;
+ }
+ 
++/*
++ * The data of the stripe of the LD made at volume sector @start, where
++ * the LD the migration of @v starts from still has them - in place, on
++ * the same disks (amd_disks_shape) -, into @buf.  0, or -1.
++ */
++static int amd_old_stripe_get(const struct amd_vol *v, const int *fds,
++			      unsigned long long start, char *buf)
++{
++	return amd_range_get(v->ld, fds, start, amd_stripe_sectors(v->link),
++			     buf);
++}
++
+ /*
+  * The region of @v at @mark, if it is past the one in work; the stripe
+  * there goes into the log of the data first.
+-- 
+2.47.3
+

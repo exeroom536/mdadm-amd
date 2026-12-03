@@ -1,7 +1,7 @@
 From 245a3864baeb5b82ba86c0f6ea87b3acf32b26db Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 04:21:58 +0500
-Subject: [PATCH 104/145] super-amd: go on with a volume the AMD driver was
+Subject: [PATCH 104/167] super-amd: go on with a volume the AMD driver was
  zeroing
 
 rcadm -C -z has the AMD driver zero a new volume (CREATE_ZERO 0x535B),

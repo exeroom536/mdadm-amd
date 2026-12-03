@@ -1,7 +1,7 @@
 From 2a9851385ddc16361d66f35c6ee43b4b87365a7c Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 05:00:28 +0500
-Subject: [PATCH 071/145] super-amd: --kill-subarray of a volume the running
+Subject: [PATCH 071/167] super-amd: --kill-subarray of a volume the running
  ones come after
 
 The AMD driver deletes any volume and numbers the others by their order

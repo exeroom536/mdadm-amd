@@ -1,7 +1,7 @@
 From c8be2feda878c54051c48a7665d0551c80060747 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:10 +0500
-Subject: [PATCH 031/145] Grow: let external metadata manage a reshape that
+Subject: [PATCH 031/167] Grow: let external metadata manage a reshape that
  moves the data
 
 When md can move the data (new_offset), reshape_array() starts the

@@ -1,7 +1,7 @@
 From 153fbf9e190c4b695b2eafd49db6470ae9212cfc Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 12:24:44 +0500
-Subject: [PATCH 112/145] super-amd: one helper for a disk to rebuild onto with
+Subject: [PATCH 112/167] super-amd: one helper for a disk to rebuild onto with
  room
 
 amd_free_spare tries the dedicated spares of the volume, then the global

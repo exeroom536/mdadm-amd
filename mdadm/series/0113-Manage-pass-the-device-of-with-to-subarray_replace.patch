@@ -1,7 +1,7 @@
 From 17117a43636b664a37c7d7e70925dc65714ebbb4 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 12:25:17 +0500
-Subject: [PATCH 113/145] Manage: pass the device of --with to
+Subject: [PATCH 113/167] Manage: pass the device of --with to
  subarray_replace()
 
 --replace of a member of a member array is refused with --with: the

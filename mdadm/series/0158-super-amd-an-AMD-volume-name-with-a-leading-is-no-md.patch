@@ -1,0 +1,50 @@
+From 9de263f8a068441593d7a36d4361fee124b744ab Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:17:28 +0500
+Subject: [PATCH 158/167] super-amd: an AMD volume name with a leading '-' is
+ no md name with one
+
+AMD takes a name starting with '-' (rcadm takes any byte but a few),
+and amd_md_name() kept the '-': /dev/md/-x, an argument read as an
+option, a name is_name_posix_compatible() and IMSM refuse.  Make it
+'_', as any byte the md name does not take.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 12 +++++++-----
+ 1 file changed, 7 insertions(+), 5 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index ed61c749..dde1acd3 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -3804,9 +3804,10 @@ static const char *amd_uuid_text(const int uuid[4], char *buf)
+ /*
+  * The md name of an AMD volume named @raw (at most @max bytes): the POSIX
+  * file name characters (is_name_posix_compatible) as they are, any other
+- * byte '_'.  AMD takes a space - its own example is "System Disk" [UG
+- * 4.4.2] - and rcadm 9.3.0 any other byte but a few (amd_name_ok), UTF-8
+- * too: /dev/md/<name> and the udev links (MD_DEVNAME) want neither.
++ * byte '_' - and a leading '-', which is_name_posix_compatible() refuses.
++ * AMD takes a space - its own example is "System Disk" [UG 4.4.2] - and
++ * rcadm 9.3.0 any other byte but a few (amd_name_ok), UTF-8 too:
++ * /dev/md/<name> and the udev links (MD_DEVNAME) want neither.
+  */
+ static void amd_md_name(const char *raw, size_t max, char *name, size_t len)
+ {
+@@ -3814,9 +3815,10 @@ static void amd_md_name(const char *raw, size_t max, char *name, size_t len)
+ 
+ 	for (i = 0; i < max && raw[i] && n + 1 < len; i++) {
+ 		char ch = raw[i];
++		bool keep = isalnum((unsigned char)ch) || ch == '.' ||
++			    ch == '_' || (ch == '-' && n > 0);
+ 
+-		name[n++] = (isalnum((unsigned char)ch) || ch == '-' ||
+-			     ch == '.' || ch == '_') ? ch : '_';
++		name[n++] = keep ? ch : '_';
+ 	}
+ 	name[n] = '\0';
+ }
+-- 
+2.47.3
+

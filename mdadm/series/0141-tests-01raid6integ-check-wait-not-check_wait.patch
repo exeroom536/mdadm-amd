@@ -1,7 +1,7 @@
 From 960302bdc8776a110d1da5bdae84625e29b319d4 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 20:26:10 +0500
-Subject: [PATCH 141/145] tests/01raid6integ: check wait, not check_wait
+Subject: [PATCH 141/167] tests/01raid6integ: check wait, not check_wait
 
 eb14412b ("tests/01r5integ, tests/01raid6integ: fix state check")
 calls check_wait in 01raid6integ, and there is no such function: the

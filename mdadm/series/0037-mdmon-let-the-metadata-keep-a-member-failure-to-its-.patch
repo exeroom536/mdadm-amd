@@ -1,7 +1,7 @@
 From 73591a6be7c6c47b05cc9e275cb1134805c9a0e9 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:19 +0500
-Subject: [PATCH 037/145] mdmon: let the metadata keep a member failure to its
+Subject: [PATCH 037/167] mdmon: let the metadata keep a member failure to its
  subarray
 
 When md fails a device in one member array, mdmon fails it in every

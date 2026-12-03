@@ -142,6 +142,14 @@ started. No SELinux denials. The tree the script lays out is the same, file for 
   of two HDDs and two SSDs and of a RAID0 of two HDDs changed 64 <-> 128 KiB while each was being written all
   over (once on 7.3.6, six times on 6.18.66): every sector as written, `md` check clean; the BIOS menu shows both
   Normal with 128KB, Windows (driver 9.3.3.218) Healthy, every MiB read right.
+- 1.6.6, kernel 7.3.7: a RAID0 of two SSDs made a RAID10 onto two HDDs, stopped midway, started without one HDD,
+  written all over, the HDD back, stopped and assembled again: the HDD was not taken with its old data but rebuilt at
+  the end; every sector as written last, `md` check clean, Windows reads it right. A RAID0 stripe size change (3
+  disks, 64 → 256 KiB, 60 GiB) started by Linux: with the AMD driver's write back on, the Windows driver 9.3.3.218
+  gave it up at the first write to the part moved (the volume failed; the data were whole: with the configuration from
+  before put back, Linux read all 60 GiB right); with write back off it went on while 20 GiB were written there, and
+  Linux finished it, every sector right; the BIOS menu shows both volumes Normal. A RAID0 of 3 disks, 64 → 256 KiB,
+  by Linux to the end, three times. Each of the two Windows tries was done once.
 
 ## Emulation
 
@@ -235,7 +243,10 @@ The board's RAIDCoreDxe in QEMU with emulated AMD SATA and NVMe controllers:
   same; RAIDABLE → RAID0, the stripe size of a RAID0 of 2 and 3 disks (both directions) and the replacement of a
   RAID1 member, stopped midway by either side and finished by the other, the data the same; names both ways; the
   disk write cache set by the label. A volume it was zeroing and left unfinished is initialized by md from its
-  mark, and it then ends it Normal.
+  mark, and it then ends it Normal. 1.6.6: a RAID0 stripe size change this mdadm started (3 disks 64 → 256 KiB
+  and back, 3 → 4 disks and 64 → 256 KiB at once), gone on with by the driver, written to and cut off, finished by
+  Linux: the volume reads as written (1.6.5 put the old data back over 384 to 1536 sectors written under the
+  driver).
 
 ## Metadata only
 
@@ -244,11 +255,13 @@ An ASRock X670E RAID0 of two NVMe drives (our dump) and an ASUS X399 RAID10 (pub
 ## Test suites
 
 - The test suite in [tests/](../tests/README.md), on loop devices with metadata of real disks and of the emulated
-  board: 865 checks, all pass on a VM with the emulated AMD controllers (1.6.5; 856 for 1.6.4, 850 for 1.6.3, 845
+  board: 1189 checks in 117 stages (1.6.6: one failed in the full run by a fault of the test, fixed and repeated; two
+  parts skipped, they need md-linear; 865 for 1.6.5, 856 for 1.6.4, 850 for 1.6.3, 845
   for 1.6.1, 842 for 1.6, 797 for 1.5.1, 791 for 1.5, 639 for 1.4, 586 for 1.3, 573 for 1.2, 545 for 1.1; for 1.0: 530
-  checks, 504 of them also on a plain VM without the controllers). Most new features of 1.6.5 are not in it yet: they
-  were tried with a larger set of stages of the project on the same VM (1122 checks, all pass; on kernel 7.3.4 with
-  the md bitmap module, 1126 before the `mdadm.conf` change).
+  checks, 504 of them also on a plain VM without the controllers). Since 1.6.6 it has the stages of the features of
+  1.6.5 too, which were tried before with a larger set of stages of the project on the same VM (1122 checks for
+  1.6.5, all pass; on kernel 7.3.4 with the md bitmap module, 1126 before the `mdadm.conf` change). That set for
+  1.6.6, with a stage for each of its fixes: 1208 checks, all pass.
 - The same suite with mdadm and mdmon built with AddressSanitizer and UBSan: no reports. A fuzzer on the metadata
   parser: no crashes. (Both for 1.0; for 1.6.5 the project's fuller test set under the sanitizers on a build before
   its last fixes, and the stages those fixes touch on the release: no reports.)
@@ -256,9 +269,10 @@ An ASRock X670E RAID0 of two NVMe drives (our dump) and an ASUS X399 RAID10 (pub
   1.5 and 1.1: 67 pass, 0 fail, 1 skipped, the same as upstream `5542bf40` alone; not run again for 1.6.3, whose fix
   is in `super-amd.c` alone; 1.6.4, whose changes to `--grow` and `mdmon` are common code: 69 pass, 0 fail, 1
   skipped, as for 1.6.1; 1.6.5 on upstream `2a52d0ba`: 69 pass, 0 fail, 1 skipped, and of the 40 long reshape tests
-  the CI leaves out 39 pass, `07changelevelintr` failing now and then as without the patch). The upstream CI build
+  the CI leaves out 39 pass, `07changelevelintr` failing now and then as without the patch; 1.6.6: 69 pass,
+  0 fail, 1 skipped). The upstream CI build
   matrix; no new compiler warnings on the distributions above and on i686, s390x, powerpc and musl (for 1.0; for
-  1.1 to 1.6.5 each patch of the series builds with gcc and clang without new warnings).
+  1.1 to 1.6.6 each patch of the series builds with gcc and clang without new warnings).
 
 ## Not tested
 
@@ -291,7 +305,8 @@ re-created volumes, copies of disks, the disk write cache, names) and its RAID10
 `--monitor` spares with AMD's Linux driver (its replacement only of a RAID1 member); NVMe disks with `--replace`
 and copies; booting through an initramfs after the container's UUID changed; the RAID10 workaround on 6.1 and 6.6
 (they lack the kernel fix by their sources), and reads that come as a RAID10 reshape starts (the workaround holds
-writes only);
+writes only); the fixes of 1.6.6 on real hardware but for the two migrations above, the BIOS menu and Windows after
+a replacement given up for a second failure, and RAIDABLE → RAID1 with a failed new mirror (the fix of RAID0 → RAID10 covers it by the code);
 other boards and BIOS versions.
 
 ## Not supported

@@ -14,6 +14,9 @@ keeps the metadata where the BIOS and Windows expect it.
 > [!WARNING]
 > **Experimental.** mdadm-amd writes RAID metadata, and a bug can cost you an array. Back up first, try it on spare
 > disks first, and never load `rcraid` on the same disks at the same time. It has been tested on one AMD board.
+>
+> **1.6.5: update to 1.6.6.** After rare failures during a migration or a replacement, 1.6.5 can read old data or
+> mark a working volume failed ([CHANGELOG](CHANGELOG.md)).
 
 ## Features
 
@@ -103,7 +106,7 @@ More — spares, RAIDABLE, the md bitmap, failed disks, booting — in [docs/usa
 | [Usage](docs/usage.md) | creating and managing arrays, spares, failures, compatibility with the BIOS and Windows |
 | [Testing](docs/testing.md) | what was tested where, what was not, what is not supported |
 | [Development](docs/development.md) | repository layout, the patch series, the kernel and util-linux patches |
-| [Tests](tests/README.md) | the test suite (1121 checks on loop devices) and how to run it |
+| [Tests](tests/README.md) | the test suite (1189 checks on loop devices) and how to run it |
 | [Format](docs/format.md) | the on-disk format, with a source for each statement (in Russian) |
 | [Firmware bugs](docs/firmware-bugs.md) | known problems of the AMD RAID firmware |
 | [AMD drivers](docs/amd-drivers.md) | how AMD's drivers, firmware and menu behave differently from md, and what mdadm does about it |

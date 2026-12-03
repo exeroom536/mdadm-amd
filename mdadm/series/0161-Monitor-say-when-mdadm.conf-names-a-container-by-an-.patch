@@ -1,0 +1,166 @@
+From 2dab30b84b870aec6e173defaf25ef6c02300224 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 13:57:49 +0500
+Subject: [PATCH 161/167] Monitor: say when mdadm.conf names a container by an
+ old UUID
+
+The UUID of an AMD container comes from its lowest DeviceID and moves
+when that disk leaves or a lower one joins.  mdadm -I and -As still find
+such a container by its members in mdadm.conf (conf_follow_container())
+and ask to update the file - but they run from udev, which logs the
+output of its programs only at debug level, or from the initramfs,
+whose console is gone when the system is up.  The user does not learn
+that mdadm.conf is stale.
+
+The monitor is the part of mdadm whose output is read: mdmonitor.service
+logs its stderr to the journal, the daily --oneshot mails it.  So when it
+first sees a container (at start, or when one comes), it loads the
+container and asks conf_follow_container() too: it prints its line
+"mdadm.conf names the container of ... by UUID <old>, it has <new> now:
+update mdadm.conf" to stderr and, with --syslog, the monitor logs it there
+as well.  conf_follow_container() moves the lines to the new UUID in
+memory, so this is said once per change of the UUID.
+
+This is not an event: no program is run and no mail sent, the events
+and their arguments stay as they are.  For other metadata nothing
+changes: their container UUID does not move, and conf_follow_container()
+finds nothing to follow.  conf_follow_container() now returns whether it
+followed a container.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ config.c    |  9 ++++++---
+ mdadm.8.in  | 12 ++++++++++++
+ mdadm.h     |  2 +-
+ mdmonitor.c | 30 ++++++++++++++++++++++++++++++
+ 4 files changed, 49 insertions(+), 4 deletions(-)
+
+diff --git a/config.c b/config.c
+index 6aed7e6b..7a16dc9e 100644
+--- a/config.c
++++ b/config.c
+@@ -1367,8 +1367,10 @@ static char *uuid_text(int uuid[4], char *buf)
+  * there are) would not assemble it at boot, nor mdadm -I with AUTO -all,
+  * and mdadm -I would give it and its members other names.  mdadm.conf
+  * itself is for the user to update.
++ *
++ * Return: true when the lines name this container by an old UUID.
+  */
+-void conf_follow_container(struct supertype *st, struct mdinfo *info)
++bool conf_follow_container(struct supertype *st, struct mdinfo *info)
+ {
+ 	struct mddev_ident *list = conf_get_ident(NULL), *m, *c = NULL;
+ 	struct mdinfo *content = NULL;
+@@ -1378,7 +1380,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
+ 	bool own = false, asked = false;
+ 
+ 	if (!is_container(info->array.level) || !st->ss->container_content)
+-		return;
++		return false;
+ 	copy_uuid(new, info->uuid, st->ss->swapuuid);	/* as parse_uuid() */
+ 	for (m = list; m; m = m->next)
+ 		own |= m->uuid_set && same_uuid(m->uuid, new, 0);
+@@ -1409,7 +1411,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
+ 	map_free(map);
+ 	sysfs_free(content);
+ 	if (!m)
+-		return;
++		return false;
+ 	uuid_text(new, text);
+ 	pr_err("mdadm.conf names the container of %s by UUID %s, it has %s now: update mdadm.conf\n",
+ 	       m->devname ? m->devname : m->member, uuid_text(old, buf), text);
+@@ -1421,6 +1423,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
+ 		}
+ 	if (c)
+ 		memcpy(c->uuid, new, sizeof(new));
++	return true;
+ }
+ 
+ struct mddev_ident *conf_match(struct supertype *st,
+diff --git a/mdadm.8.in b/mdadm.8.in
+index 5ff2058b..be2518c3 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -2866,6 +2866,18 @@ or
+ .B domain
+ and if the destination array has a failed drive but no spares.
+ 
++.I mdadm
++also notices a container that
++.B mdadm.conf
++names by an old UUID (that of an
++.B amd
++container changes with its disks, see
++.BR mdadm.conf (5)),
++and says once for it that the file needs updating, with the new UUID.
++This is not an event: it goes to standard error (and to syslog with
++.BR \-\-syslog ),
++no program is run and no mail is sent.
++
+ The result of monitoring the arrays is the generation of events.
+ These events are passed to a separate program (if specified) and may
+ be mailed to a given E-mail address.
+diff --git a/mdadm.h b/mdadm.h
+index 58b9a302..fac773c9 100644
+--- a/mdadm.h
++++ b/mdadm.h
+@@ -1681,7 +1681,7 @@ extern struct mddev_ident *conf_match(struct supertype *st,
+ 				      struct mdinfo *info,
+ 				      char *devname,
+ 				      int verbose, int *rvp);
+-extern void conf_follow_container(struct supertype *st, struct mdinfo *info);
++extern bool conf_follow_container(struct supertype *st, struct mdinfo *info);
+ 
+ extern void free_line(char *line);
+ extern int match_oneof(char *devices, char *devname);
+diff --git a/mdmonitor.c b/mdmonitor.c
+index 4a709862..6b230b0b 100644
+--- a/mdmonitor.c
++++ b/mdmonitor.c
+@@ -749,6 +749,34 @@ static void alert(const enum event event_enum, const char *description, const ui
+ 		log_event_to_syslog(&data);
+ }
+ 
++/*
++ * check_conf_uuid() - Tells when mdadm.conf names a container by an old UUID.
++ * @st: the container
++ * @fd: open on it
++ *
++ * The UUID of a container can change (an AMD one has it from its lowest
++ * disk).  mdadm -I and -As still find it by its members in mdadm.conf and
++ * ask to update the file (conf_follow_container()), but they run from udev
++ * or the initramfs, whose output nobody sees: say it again here, once for
++ * each container that comes.
++ */
++static void check_conf_uuid(struct state *st, int fd)
++{
++	struct supertype *sst = st->metadata;
++	struct mdinfo content;
++	char buf[64];
++
++	if (!sst->ss->load_container || sst->ss->load_container(sst, fd, NULL))
++		return;
++	sst->ss->getinfo_super(sst, &content, NULL);
++	if (conf_follow_container(sst, &content) && info.dosyslog) {
++		__fname_from_uuid(content.uuid, sst->ss->swapuuid, buf, ':');
++		syslog(LOG_WARNING, "%s has UUID %s now, mdadm.conf names it by an old one: update mdadm.conf\n",
++		       st->devname, buf + 5);
++	}
++	sst->ss->free_super(sst);
++}
++
+ static int check_array(struct state *st, struct mdstat_ent *mdstat,
+ 		       int increments, char *prefer)
+ {
+@@ -906,6 +934,8 @@ static int check_array(struct state *st, struct mdstat_ent *mdstat,
+ 		st->parent_devnm[0] = 0;
+ 	if (st->metadata == NULL && st->parent_devnm[0] == 0)
+ 		st->metadata = super_by_fd(fd, NULL);
++	if (is_container && st->metadata && (st->utime == 0 || new_array))
++		check_conf_uuid(st, fd);
+ 
+ 	for (i = 0; i < MAX_DISKS; i++) {
+ 		mdu_disk_info_t disc = {0, 0, 0, 0, 0};
+-- 
+2.47.3
+

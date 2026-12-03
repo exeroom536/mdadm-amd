@@ -1,7 +1,7 @@
 From 297aa3a2f913240263c3cd7dbef05d796d7ca568 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 08:00:04 +0500
-Subject: [PATCH 099/145] super-amd: -E shows the task priority as rcadm sets
+Subject: [PATCH 099/167] super-amd: -E shows the task priority as rcadm sets
  it, 1 to 10
 
 --examine of a RAID1 or RAID10 says which mirror of each pair the AMD

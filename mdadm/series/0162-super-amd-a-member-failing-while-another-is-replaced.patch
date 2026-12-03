@@ -1,0 +1,171 @@
+From 461eb0b8f784e0be4c49b25874c78ce6af9309dc Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:54:10 +0500
+Subject: [PATCH 162/167] super-amd: a member failing while another is replaced
+ leaves the volume readable
+
+mdmon records mdadm --replace as a rebuild onto the spare, the member
+replaced offline (0x30): AMD has no replacement in place.  md keeps
+that member in sync until the spare is.  Another member md failed
+meanwhile was recorded failed on top of it: a RAID1, a RAID5, or the
+mirror of a RAID10 with both out - OFFLINE in the packet while md ran
+on the member replaced.  The BIOS, the Windows driver and the next
+assembly took the volume for dead ("not safe to start"), its data
+whole.
+
+Where the volume cannot do without the member replaced, the
+replacement goes as when md fails its spare: the member back in
+service, the rebuild recorded ended FAILED - CRITICAL, not OFFLINE -
+and md drops the spare, which would otherwise end the replacement and
+fail the member the packet has.  md restarts the copy as the member
+fails and does not wait for it to be unblocked, so it is frozen first
+(sync_action, unfrozen after the packet is written): a spare in sync by
+then is the slot's member, md_error() on it would fail the volume, and
+that end is recorded instead.  The spare's disk stays a spare, rebuilt
+onto in the failed member's place.  Until the packet is written md
+completes no write without the member that failed (it is blocked), so
+a power loss in between finds the previous packet true.
+
+The spare-failed path of amd_replace_step() becomes amd_replace_drop(),
+shared.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 96 ++++++++++++++++++++++++++++++++++++++++++++---------
+ 1 file changed, 80 insertions(+), 16 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 50d6a04b..8d986fc0 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -12035,6 +12035,35 @@ static bool amd_dev_insync_now(const struct mdinfo *dev)
+ 	return false;
+ }
+ 
++/*
++ * The replacement of member n of @v goes, as a rebuild whose target md
++ * failed: the rebuild recorded ends FAILED, and the member is in service
++ * again unless md has failed it too - md kept it in sync all along.
++ */
++static void amd_replace_drop(struct active_array *a, struct amd_vol *v)
++{
++	struct amd_super *super = a->container->sb;
++	int n = v->mon.rebuild_slot;
++	struct mdinfo *member = amd_disk_dev(super, a,
++					     __le64_to_cpu(v->el[n].id.id));
++
++	v->mon.rebuilding = 0;
++	v->mon.replacing = 0;
++	if (amd_rebuild_slot(v) == n) {
++		v->mon.rebuild_recorded = 0;
++		v->mon.tlog_dirty = 2;
++		amd_ld_clear_transform(v->ld);
++		amd_end_transform(super, a->info.container_member,
++				  __le32_to_cpu(v->ld->transform_type),
++				  AMD_TRANSFORM_FAILED);
++	}
++	if (!member || (member->curr_state & DS_FAULTY))
++		return;
++	v->el[n].flags &= ~__cpu_to_le32(AMD_ELEMENT_OFFLINE);
++	v->ld->state = __cpu_to_le32(amd_volume_state(super, v));
++	super->config_dirty = 1;
++}
++
+ /*
+  * md's two devices in the slot of @v whose member it replaces (mdadm
+  * --replace, recorded as a rebuild: amd_spare_update): the member, and the
+@@ -12063,23 +12092,9 @@ static void amd_replace_step(struct active_array *a, struct amd_vol *v)
+ 		d = amd_find_disk(super, id);
+ 		if (d)
+ 			amd_md_failed(super, d);
+-		v->mon.rebuilding = 0;
+-		v->mon.replacing = 0;
+-		if (amd_rebuild_slot(v) == n) {
+-			v->mon.rebuild_recorded = 0;
+-			v->mon.tlog_dirty = 2;
+-			amd_ld_clear_transform(v->ld);
+-			amd_end_transform(super, vol,
+-					  __le32_to_cpu(v->ld->transform_type),
+-					  AMD_TRANSFORM_FAILED);
+-		}
+ 		amd_kmsg("subarray-%d: md failed disk %016llx replacing member %d: the replacement dropped",
+ 			 vol, (unsigned long long)id, n);
+-		if (!member || (member->curr_state & DS_FAULTY))
+-			return;
+-		v->el[n].flags &= ~__cpu_to_le32(AMD_ELEMENT_OFFLINE);
+-		v->ld->state = __cpu_to_le32(amd_volume_state(super, v));
+-		super->config_dirty = 1;
++		amd_replace_drop(a, v);
+ 		return;
+ 	}
+ 	if (spare && (spare->curr_state & DS_INSYNC)) {
+@@ -12103,6 +12118,52 @@ static void amd_replace_step(struct active_array *a, struct amd_vol *v)
+ 	}
+ }
+ 
++/*
++ * Member @m of @v failed while md replaces member n (mdadm --replace).  md
++ * goes on with n's disk, in sync all along, but the packet has it offline
++ * (amd_spare_update): with @m out too, a volume that cannot do without n
++ * would be recorded offline - to the AMD driver, the BIOS and the next
++ * assembly alike - its data whole.  The replacement goes instead, as when
++ * md fails its spare (amd_replace_step), and md is to drop the spare: else
++ * it would end the replacement and fail the member the packet has.
++ * md is frozen first: it restarts the copy as @m fails, and the copy of
++ * raid1, raid10 and raid5 does not wait for @m to be unblocked, so the
++ * spare may be in sync by now - the slot's member then, and md_error() on
++ * it would fail the volume (MD_BROKEN: writes fail).  Such an end is
++ * recorded instead.  md completes no write until the monitor unblocks @m,
++ * after the packet is written; it unfreezes md then too.  The spare's disk
++ * is not failed: md may rebuild @m onto it.
++ */
++static void amd_replace_lost(struct active_array *a, struct amd_vol *v,
++			     int m)
++{
++	struct amd_super *super = a->container->sb;
++	int vol = a->info.container_member, n = v->mon.rebuild_slot;
++	__u64 id = __le64_to_cpu(v->mon.rebuild_el.id.id);
++	struct mdinfo *spare;
++
++	if (amd_volume_state(super, v) != AMD_LD_STATE_OFFLINE)
++		return;
++	if (sysfs_set_str(&a->info, NULL, "sync_action", "frozen") != 0) {
++		amd_kmsg("subarray-%d: member %d failed while member %d is replaced, and md cannot be frozen: the volume recorded offline",
++			 vol, m, n);
++		return;
++	}
++	a->next_action = idle;
++	spare = amd_disk_dev(super, a, id);
++	if (spare && amd_dev_insync_now(spare)) {
++		v->mon.rebuild_done = 1;	/* recorded by amd_sync_metadata */
++		return;
++	}
++	if (spare && sysfs_set_memb_state_fd(spare->state_fd, MEMB_STATE_FAULTY,
++					     NULL) != MDADM_STATUS_SUCCESS)
++		amd_kmsg("subarray-%d: md did not drop disk %016llx replacing member %d",
++			 vol, (unsigned long long)id, n);
++	amd_kmsg("subarray-%d: member %d failed while member %d is replaced: the replacement dropped, member %d in service again",
++		 vol, m, n, n);
++	amd_replace_drop(a, v);
++}
++
+ static void amd_set_disk(struct active_array *a, int n, int state)
+ {
+ 	struct amd_super *super = a->container->sb;
+@@ -12174,9 +12235,12 @@ static void amd_set_disk(struct active_array *a, int n, int state)
+ 		if (dev && !(dev->curr_state & DS_FAULTY))
+ 			return;
+ 	}
+-	if (amd_fail_element(super, v, n, AMD_ELEMENT_FAILED))
++	if (amd_fail_element(super, v, n, AMD_ELEMENT_FAILED)) {
+ 		dprintf("array %d member %d failed\n",
+ 			a->info.container_member, n);
++		if (v->mon.rebuilding && v->mon.replacing)
++			amd_replace_lost(a, v, n);
++	}
+ 	d = amd_find_disk(super, __le64_to_cpu(v->el[n].id.id));
+ 	if (d)
+ 		amd_md_failed(super, d);
+-- 
+2.47.3
+

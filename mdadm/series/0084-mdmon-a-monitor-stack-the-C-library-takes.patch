@@ -1,7 +1,7 @@
 From 95d629eefd6e9a8dcb918611a5f4ac8220d1c812 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 06:09:56 +0500
-Subject: [PATCH 084/145] mdmon: a monitor stack the C library takes
+Subject: [PATCH 084/167] mdmon: a monitor stack the C library takes
 
 clone_monitor() asks pthread_create() for a stack of 4096 bytes and does
 not look at what pthread_attr_setstacksize() says.  That is below

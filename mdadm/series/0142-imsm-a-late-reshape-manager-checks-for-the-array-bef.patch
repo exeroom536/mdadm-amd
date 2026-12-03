@@ -1,7 +1,7 @@
 From d764c672f786ade4248803b94fbd261e6165df21 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 02:25:44 +0500
-Subject: [PATCH 142/145] imsm: a late reshape manager checks for the array
+Subject: [PATCH 142/167] imsm: a late reshape manager checks for the array
  before each unit
 
 imsm_manage_reshape() checks that the members it was given are still in

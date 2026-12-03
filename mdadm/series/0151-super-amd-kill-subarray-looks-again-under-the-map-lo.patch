@@ -1,0 +1,75 @@
+From 1bde9e2680d06a7b2e4c5db20bd3d4b52b2c065a Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:10:03 +0500
+Subject: [PATCH 151/167] super-amd: --kill-subarray looks again under the map
+ lock if the volume runs
+
+Kill_subarray() finds the volume stopped before kill_subarray_amd()
+takes the map lock, and mdadm -I or -A (udev) may start it in between:
+assembling a member array takes the map lock, not the container O_EXCL
+open_subarray() holds.  The LD then went from under the running md
+array and the md array of the next volume took its number - without
+mdmon, or with an mdmon whose manager had not picked the new array up
+yet, which then took it for the LD of the next volume.
+
+amd_kill_mds() runs under the map lock: refuse there too if an md
+array runs the volume.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 24 ++++++++++++++++--------
+ 1 file changed, 16 insertions(+), 8 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 47378d6d..91d6d5cd 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -12551,7 +12551,10 @@ static int amd_md_readonly(char *devnm)
+  * The md arrays of the volumes after @u->vol of container @st, into @u.
+  * Not while mdadm reshapes one: the reshape holds its number (mdadm
+  * --grow, manage_reshape_amd) and writes its metadata_version back as it
+- * ends (Grow.c unfreeze_container).  0, or 1 (said here).
++ * ends (Grow.c unfreeze_container).  Nor if the volume itself runs now:
++ * Kill_subarray looked before the map lock, and mdadm -I or -A, which
++ * takes it, may have started it since - its LD would go from under md and
++ * the next md take its number.  0, or 1 (said here).
+  */
+ static int amd_kill_mds(struct supertype *st, struct amd_update_kill *u)
+ {
+@@ -12562,9 +12565,13 @@ static int amd_kill_mds(struct supertype *st, struct amd_update_kill *u)
+ 	for (e = mdstat; e && !rv; e = e->next) {
+ 		if (!is_container_member(e, st->devnm) ||
+ 		    parse_num(&n, to_subarray(e, st->devnm)) != 0 ||
+-		    n <= u->vol)
++		    n < u->vol)
+ 			continue;
+-		if (n >= super->nvol || u->nmd >= AMD_MAX_VOL) {
++		if (n == u->vol) {
++			pr_err("subarray-%d runs (%s) now: not deleting it\n",
++			       n, e->devnm);
++			rv = 1;
++		} else if (n >= super->nvol || u->nmd >= AMD_MAX_VOL) {
+ 			pr_err("%s runs subarray-%d, which %s does not have\n",
+ 			       e->devnm, n, st->devnm);
+ 			rv = 1;
+@@ -12617,11 +12624,12 @@ static void amd_kill_follow(struct map_ent **map,
+ }
+ 
+ /*
+- * mdadm --kill-subarray: the volume is stopped (Kill_subarray checks).  The
+- * later ones move down a place, the md arrays that run them too: under the
+- * map lock, no mdadm assembles or creates a volume meanwhile, and with the
+- * container open O_EXCL (open_subarray), none reshapes one.  A Legacy LD
+- * (a disk with data) is no subarray (amd_parse_packet).
++ * mdadm --kill-subarray: the volume is stopped (Kill_subarray checks, and
++ * amd_kill_mds again under the map lock).  The later ones move down a
++ * place, the md arrays that run them too: under the map lock, no mdadm
++ * assembles or creates a volume meanwhile, and with the container open
++ * O_EXCL (open_subarray), none reshapes one.  A Legacy LD (a disk with
++ * data) is no subarray (amd_parse_packet).
+  */
+ static int kill_subarray_amd(struct supertype *st, char *subarray_id)
+ {
+-- 
+2.47.3
+

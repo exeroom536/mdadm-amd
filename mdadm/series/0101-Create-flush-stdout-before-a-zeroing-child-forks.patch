@@ -1,7 +1,7 @@
 From a7aa562499f2ddb4ddc06e63bceced17b806cdae Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 03:25:16 +0500
-Subject: [PATCH 101/145] Create: flush stdout before a zeroing child forks
+Subject: [PATCH 101/167] Create: flush stdout before a zeroing child forks
 
 Each child of zero_range_fork() leaves with exit(), which flushes the
 stdout buffer it was forked with: when stdout is not a terminal (a pipe,

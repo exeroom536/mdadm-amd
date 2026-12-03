@@ -1,7 +1,7 @@
 From de15a9066341a8f1cccecc1cc15f8d9224c00428 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 05:52:20 +0500
-Subject: [PATCH 083/145] super-amd: one buffer in amd_kmsg
+Subject: [PATCH 083/167] super-amd: one buffer in amd_kmsg
 
 The monitor tells failures through amd_kmsg(), on its thread's stack:
 clone_monitor() asks for 4 KiB - glibc refuses that and gives its

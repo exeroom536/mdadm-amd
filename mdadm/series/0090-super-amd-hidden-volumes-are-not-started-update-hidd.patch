@@ -1,7 +1,7 @@
 From 9ee6b0e962ce628ad121938d45ddec8d36f1b9cc Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 03:08:51 +0500
-Subject: [PATCH 090/145] super-amd: hidden volumes are not started;
+Subject: [PATCH 090/167] super-amd: hidden volumes are not started;
  --update=hidden / no-hidden
 
 A volume hidden from the OS (LD Attribute 0x200: Hide in the menu, rcadm

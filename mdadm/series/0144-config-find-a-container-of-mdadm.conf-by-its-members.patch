@@ -1,7 +1,7 @@
 From f4ddf5316e849ccb428cff6092d3045a717b88f3 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 07:32:07 +0500
-Subject: [PATCH 144/145] config: find a container of mdadm.conf by its members
+Subject: [PATCH 144/167] config: find a container of mdadm.conf by its members
  when its UUID moved
 
 The UUID of an AMD RAIDXpert2 container comes from the lowest DeviceID

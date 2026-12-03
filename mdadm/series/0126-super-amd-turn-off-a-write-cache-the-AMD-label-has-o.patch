@@ -1,7 +1,7 @@
 From dda42d208c95d55dda8331bfe8baa7c01d5c733b Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 13:04:43 +0500
-Subject: [PATCH 126/145] super-amd: turn off a write cache the AMD label has
+Subject: [PATCH 126/167] super-amd: turn off a write cache the AMD label has
  off
 
 RAIDXpert2 keeps the cache settings of each disk ("Change Cache

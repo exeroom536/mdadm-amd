@@ -1,0 +1,60 @@
+From 85f7d971bfef154c9792d9f0f612bfab94234d56 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:09:53 +0500
+Subject: [PATCH 166/167] super-amd: a new mirror out of service is no target
+ of the migration
+
+A RAID0 becoming a RAID10 whose new mirror fails, or is recorded missing,
+midway goes on without it: its element in the LD the migration makes gets
+0x10 or 0x30.  amd_target_slot() still took the slot for one the migration
+copies onto, and container_content handed md its disk as a target, going
+on from the transform log - wherever the disk was up to date.  mdmon makes
+it so: a disk with no element in service gets the live configuration
+(amd_catch_up), as the AMD driver writes to every disk.  md then took the
+disk in sync up to the log, its copy stale from where it failed, and read
+old data from it.  Every assembly after the first in the migration did
+(-I disk by disk: the first too, if mdmon caught the disk up before -I
+read it), and -I of the disk back while the volume runs, the same way.
+
+A target slot is one whose element is in service in the LD md runs: the
+disk is left out, -I no longer waits for it, and the mirror is rebuilt in
+place from 0 once the migration ends (amd_spare_own), as before.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index bf24e900..756267d4 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -1286,11 +1286,23 @@ static int amd_rebuild_slot(const struct amd_vol *v)
+ 	return -1;
+ }
+ 
+-/* md slot @slot of @v is one the transform recorded for it copies onto */
++/*
++ * md slot @slot of @v is one the transform recorded for it copies onto,
++ * while its element there is in service.  A new mirror of a RAID0 becoming
++ * a RAID10 that failed or went missing midway is out of service in the LD
++ * the migration makes (0x10, 0x30: amd_mark_missing), and the migration
++ * goes on without it, as the AMD driver's does (RC_CheckTransformStatus
++ * @0018ec70): no target any more, but a member rebuilt in place from 0
++ * (amd_spare_own).  Its disk may be up to date all the same - an idle disk
++ * gets the live configuration (amd_catch_up) - and as a target md would
++ * take it in sync up to the log, its copy stale from where it failed
++ * (q32mig: a second assembly read back old data).
++ */
+ static int amd_target_slot(const struct amd_vol *v, int slot)
+ {
+ 	return slot >= 0 && (slot == amd_rebuild_slot(v) ||
+-			     amd_grow_target(v, slot));
++			     amd_grow_target(v, slot)) &&
++	       amd_element_usable(&amd_link_elements(v)[slot]);
+ }
+ 
+ /*
+-- 
+2.47.3
+

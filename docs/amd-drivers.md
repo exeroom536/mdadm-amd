@@ -172,7 +172,10 @@ it on a RAID1 of two SATA SSDs ([usage.md](usage.md#working-with-the-bios-and-wi
 
 - **Stripe size.** AMD's tools do not offer a stripe size change, but the drivers carry one through to the end:
   AMD's Linux driver in emulation (15.11), Windows 9.3.3.218 on the test machine (16.11), 9.3.3.329 and 9.5 in a VM
-  (18.11). This mdadm makes it (`--grow --chunk`) and records it as an AMD migration.
+  (18.11). This mdadm makes it (`--grow --chunk`) and records it as an AMD migration. Going on with one, the AMD
+  driver moves regions of its own, which for a RAID0 can end inside a stripe md moves as one; what it moved of that
+  stripe is put back before md goes on (since 1.6.6; 1.6.5 copied it again from the old place and lost what was
+  written there under the AMD driver - AMD's Linux driver in emulation, 03.12).
 - **A second migration that moves data.** After a migration that moved a volume's data, AMD does the next one in
   place with a log of the data (the disassembly, `RC_SetupTransformParams`; volumes AMD's Linux driver migrated
   twice in emulation). This mdadm writes that log as AMD does and carries such a second migration out in place

@@ -1,0 +1,235 @@
+From 202099d56ea0fd38fd6b5c8a9e0a7b4c7ab9bb9c Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:08:17 +0500
+Subject: [PATCH 148/167] Assemble, super-amd: --force changes the member array
+ assembled only
+
+select_devices() set st->force before asking a container for all its
+members, and the AMD handler then put failed members back into every
+volume of the container that could not run - before ident_matches()
+picked the one asked for: mdadm -A /dev/md/vol0 --force -u <vol0>
+rewrote vol1 too, a RAID5 the user left with two members failed, and
+a name matching nothing rewrote the metadata all the same.  mdadm
+--grow --add --force (st->force: take a disk the firmware does not
+see) asked for its Volume with st->force set as well, and so forced
+the other volumes back.
+
+List the members without --force; once one matches, ask the handler
+again for that one alone with st->force set (force_member()).  The
+AMD handler forces only the volume named by its subarray argument,
+and not if it runs.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ Assemble.c  |  21 +++++++++-
+ super-amd.c | 119 +++++++++++++++++++++++++---------------------------
+ 2 files changed, 77 insertions(+), 63 deletions(-)
+
+diff --git a/Assemble.c b/Assemble.c
+index 6f08d86e..89d085cb 100644
+--- a/Assemble.c
++++ b/Assemble.c
+@@ -197,6 +197,24 @@ static int ident_matches(struct mddev_ident *ident,
+ 	return 1;
+ }
+ 
++/*
++ * --force of a member array of a container: the metadata handler may put
++ * members it records as failed back into the array, if it cannot run
++ * without them (supertype.force).  So ask it again for @content, the
++ * member found, alone: no other array of the container is changed.
++ */
++static struct mdinfo *force_member(struct supertype *st,
++				   struct mdinfo *content)
++{
++	char *subarray = strchr(content->text_version + 1, '/') + 1;
++	struct mdinfo *forced;
++
++	st->force = 1;
++	forced = st->ss->container_content(st, subarray);
++	st->force = 0;
++	return forced ? forced : content;
++}
++
+ static int select_devices(struct mddev_dev *devlist,
+ 			  struct mddev_ident *ident,
+ 			  struct supertype **stp,
+@@ -396,7 +414,6 @@ static int select_devices(struct mddev_dev *devlist,
+ 				pr_err("looking in container %s\n",
+ 				       devname);
+ 
+-			tst->force = c->force;
+ 			members = tst->ss->container_content(tst, NULL);
+ 			for (content = members; content; content = content->next) {
+ 
+@@ -433,6 +450,8 @@ static int select_devices(struct mddev_dev *devlist,
+ 				tmpdev->used = 2;
+ 				goto loop; /* empty container */
+ 			}
++			if (c->force)
++				content = force_member(tst, content);
+ 
+ 			st = tst; tst = NULL;
+ 			if (!auto_assem && inargv && tmpdev->next != NULL) {
+diff --git a/super-amd.c b/super-amd.c
+index 1af1b4cf..ca5c0e37 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -833,7 +833,7 @@ static int amd_others_overlap(struct amd_super *super, const struct amd_vol *v,
+ static void amd_kmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+ static int amd_disk_serial(int fd, unsigned char *sn);
+ static __u64 amd_serial_hash(const unsigned char *sn);
+-static void amd_force_volumes(struct supertype *st);
++static void amd_force_volume(struct supertype *st, char *subarray);
+ static int amd_extent_overlap(struct amd_super *super, __u64 id,
+ 			      unsigned long long start, unsigned long long len,
+ 			      unsigned long long *end);
+@@ -6797,8 +6797,8 @@ static struct mdinfo *container_content_amd(struct supertype *st,
+ 	 */
+ 	if (!super)
+ 		return NULL;
+-	if (st->force && super->packet) {
+-		amd_force_volumes(st);
++	if (st->force && subarray && super->packet) {
++		amd_force_volume(st, subarray);
+ 		super = st->sb;
+ 		if (!super)
+ 			return NULL;
+@@ -12769,72 +12769,67 @@ static int amd_recovered(struct amd_super *super, const void *arg)
+ }
+ 
+ /*
+- * mdadm -A --force (st->force, Assemble.c): each volume of the container
+- * that does not run and cannot get the members it needs back in service
+- * (amd_force_slots), recorded before md is given the volume - by mdmon if
+- * it runs for the container, else here, the container held O_EXCL as
+- * Kill_subarray holds it - so that mdmon, the BIOS and the AMD drivers see
+- * the volume as md runs it.  The container is read again then.
++ * mdadm -A --force (st->force, Assemble.c) of volume @subarray: if it does
++ * not run and cannot get the members it needs back in service
++ * (amd_force_slots), they are recorded so before md is given the volume -
++ * by mdmon if it runs for the container, else here, the container held
++ * O_EXCL as Kill_subarray holds it - so that mdmon, the BIOS and the AMD
++ * drivers see the volume as md runs it.  The container is read again then.
++ * Only the volume asked for: the others of the container stay as they are.
+  */
+-static void amd_force_volumes(struct supertype *st)
++static void amd_force_volume(struct supertype *st, char *subarray)
+ {
+ 	struct amd_super *super = st->sb;
+ 	int mdmon = mdmon_running(st->container_devnm);
+-	int vol, i, fd = -1, tried = 0;
+ 	struct amd_update_recover u;
+-	char sub[16];
++	int vol, i, fd = -1;
++	struct amd_vol *v;
++	char *ep;
+ 
+-	for (vol = 0; vol < super->nvol; vol++) {
+-		struct amd_vol *v = &super->vol[vol];
+-
+-		snprintf(sub, sizeof(sub), "%d", vol);
+-		if (is_subarray_active(sub, st->container_devnm))
+-			continue;
+-		memset(&u, 0, sizeof(u));
+-		u.slots = amd_force_slots(super, v);
+-		if (!u.slots)
+-			continue;
+-		if (!mdmon && !tried) {
+-			fd = open_dev_excl(st->container_devnm);
+-			if (!is_fd_valid(fd)) {
+-				pr_err("/dev/%s is busy: no member forced back into its volumes\n",
+-				       st->container_devnm);
+-				return;
+-			}
+-		}
+-		tried = 1;
+-		for (i = 0; i < v->nel; i++) {
+-			struct amd_disk *d = amd_find_disk(super,
+-					__le64_to_cpu(v->el[i].id.id));
+-			char *name;
+-
+-			if (!(u.slots & (1ULL << i)) || !d)
+-				continue;
+-			name = map_dev(d->major, d->minor, 0);
+-			pr_err("subarray-%d: member %d (%s), recorded %s, back in service (--force)\n",
+-			       vol, i, name ? name : "its disk",
+-			       __le32_to_cpu(v->el[i].flags) & AMD_ELEMENT_FAILED ?
+-			       "failed" : "missing");
+-		}
+-		u.type = AMD_UPDATE_RECOVER;
+-		u.vol = vol;
+-		u.id = __le64_to_cpu(v->ld->id.id);
+-		if (mdmon) {
+-			struct amd_update_recover *m = xmalloc(sizeof(*m));
+-
+-			*m = u;
+-			st->update_tail = &st->updates;
+-			append_metadata_update(st, m, sizeof(*m));
+-			if (amd_mdmon_recorded(st, amd_recovered, &u) > 0)
+-				pr_err("mdmon did not record subarray-%d (see dmesg)\n",
+-				       vol);
+-		} else {
+-			amd_recover_slots(super, v, u.slots);
+-		}
+-	}
+-	if (!tried)
++	vol = strtol(subarray, &ep, 10);
++	if (*ep || vol < 0 || vol >= super->nvol ||
++	    is_subarray_active(subarray, st->container_devnm))
++		return;
++	v = &super->vol[vol];
++	memset(&u, 0, sizeof(u));
++	u.slots = amd_force_slots(super, v);
++	if (!u.slots)
+ 		return;
+ 	if (!mdmon) {
++		fd = open_dev_excl(st->container_devnm);
++		if (!is_fd_valid(fd)) {
++			pr_err("/dev/%s is busy: no member forced back into subarray-%d\n",
++			       st->container_devnm, vol);
++			return;
++		}
++	}
++	for (i = 0; i < v->nel; i++) {
++		struct amd_disk *d = amd_find_disk(super,
++				__le64_to_cpu(v->el[i].id.id));
++		char *name;
++
++		if (!(u.slots & (1ULL << i)) || !d)
++			continue;
++		name = map_dev(d->major, d->minor, 0);
++		pr_err("subarray-%d: member %d (%s), recorded %s, back in service (--force)\n",
++		       vol, i, name ? name : "its disk",
++		       __le32_to_cpu(v->el[i].flags) & AMD_ELEMENT_FAILED ?
++		       "failed" : "missing");
++	}
++	u.type = AMD_UPDATE_RECOVER;
++	u.vol = vol;
++	u.id = __le64_to_cpu(v->ld->id.id);
++	if (mdmon) {
++		struct amd_update_recover *m = xmalloc(sizeof(*m));
++
++		*m = u;
++		st->update_tail = &st->updates;
++		append_metadata_update(st, m, sizeof(*m));
++		if (amd_mdmon_recorded(st, amd_recovered, &u) > 0)
++			pr_err("mdmon did not record subarray-%d (see dmesg)\n",
++			       vol);
++	} else {
++		amd_recover_slots(super, v, u.slots);
+ 		super->legacy_checked = 1;
+ 		amd_repair_legacy(super, 1);	/* as -C does: see amd_repair_legacy */
+ 		amd_write_changed(super);
+@@ -12849,7 +12844,7 @@ static void amd_force_volumes(struct supertype *st)
+ 
+ /*
+  * RECOVER (monitor): members mdadm -A --force puts back in service before
+- * it starts the volume (amd_force_volumes).  Not if the volume runs, nor if
++ * it starts the volume (amd_force_volume).  Not if the volume runs, nor if
+  * it or the members changed meanwhile: the kernel log says so, and mdadm
+  * finds them still out of service (amd_mdmon_recorded).
+  */
+-- 
+2.47.3
+

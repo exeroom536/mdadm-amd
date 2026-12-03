@@ -1,0 +1,46 @@
+From a98cd0ff248064b5cb6752c87e35cb5bf1ef1630 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:13:33 +0500
+Subject: [PATCH 154/167] mddev: let create_named_array() be called from
+ outside
+
+An array stopped is freed by md (Linux 6.17: deleted as it stops), and
+one named md_<name> (CREATE names=yes) has no number whose open would
+make it anew: as create_mddev() does, it is made by writing its name to
+md_mod's new_array.  Grow, which assembles a member array again under
+its name, needs the same.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mddev.c | 2 +-
+ mddev.h | 1 +
+ 2 files changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/mddev.c b/mddev.c
+index 2c466686..71c01dde 100644
+--- a/mddev.c
++++ b/mddev.c
+@@ -32,7 +32,7 @@
+ 
+ #include <ctype.h>
+ 
+-static int create_named_array(char *devnm)
++int create_named_array(char *devnm)
+ {
+ 	int fd;
+ 	int n = -1;
+diff --git a/mddev.h b/mddev.h
+index a1c1945e..ccd826b8 100644
+--- a/mddev.h
++++ b/mddev.h
+@@ -10,6 +10,7 @@
+ #define METADATA 3
+ 
+ int create_mddev(char *dev, char *name, int trustworthy, char *chosen, int block_udev);
++int create_named_array(char *devnm);
+ int open_mddev(char *dev, int report_errors);
+ int is_mddev(char *dev);
+ 
+-- 
+2.47.3
+

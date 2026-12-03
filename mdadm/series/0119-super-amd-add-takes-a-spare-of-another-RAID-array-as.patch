@@ -1,7 +1,7 @@
 From 3affb258b2f7517543bd3d3c975147e55f58f6b2 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 07:14:19 +0500
-Subject: [PATCH 119/145] super-amd: --add takes a spare of another RAID array,
+Subject: [PATCH 119/167] super-amd: --add takes a spare of another RAID array,
  as --monitor moves it
 
 --add refuses a disk with the metadata of another RAID array unless

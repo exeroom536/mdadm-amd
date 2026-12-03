@@ -1,7 +1,7 @@
 From 62ed98d256b28de78b6987712661dae4905f2ca4 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 04:21:58 +0500
-Subject: [PATCH 103/145] Assemble: a RAID0 or linear member array marked '-'
+Subject: [PATCH 103/167] Assemble: a RAID0 or linear member array marked '-'
  starts read-only
 
 A metadata handler marks a member array it cannot record changes of

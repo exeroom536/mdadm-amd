@@ -1,7 +1,7 @@
 From 7adb1fc4d61d99bbaa299d15fe4a7d581466eb3e Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 17:53:41 +0500
-Subject: [PATCH 009/145] monitor: hand over a stopped array the manager
+Subject: [PATCH 009/167] monitor: hand over a stopped array the manager
  replaces only once
 
 If md stops an array while the manager replaces it (a spare added, a

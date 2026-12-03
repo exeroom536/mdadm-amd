@@ -1,7 +1,7 @@
 From ab0c6135602a525b778486f1d623fa5629a53aab Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 02:31:57 +0500
-Subject: [PATCH 106/145] super-amd: -A --force puts failed members back into a
+Subject: [PATCH 106/167] super-amd: -A --force puts failed members back into a
  volume that cannot run
 
 A volume whose members AMD records failed (0x10) or missing until it

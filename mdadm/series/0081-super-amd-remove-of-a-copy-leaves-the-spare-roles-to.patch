@@ -1,7 +1,7 @@
 From e069268355e59d0c01e48f90791ccf96ea9c3a5d Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 05:32:16 +0500
-Subject: [PATCH 081/145] super-amd: --remove of a copy leaves the spare roles
+Subject: [PATCH 081/167] super-amd: --remove of a copy leaves the spare roles
  to its original
 
 mdadm <container> --remove of a disk drops its spare roles by the

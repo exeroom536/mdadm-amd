@@ -1,7 +1,7 @@
 From ec604de109bd0b7632bb4f85700aa5c53e2b7411 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:51:58 +0500
-Subject: [PATCH 005/145] mdadm: do not ask about a bitmap when creating a
+Subject: [PATCH 005/167] mdadm: do not ask about a bitmap when creating a
  container
 
 mdadm --create of a container of external metadata gives no level, so

@@ -1,7 +1,7 @@
 From 3b0dbaf7d861403dd037e5c46f55fc14ee57004c Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:51:54 +0500
-Subject: [PATCH 002/145] managemon: close the state fd when md refuses to
+Subject: [PATCH 002/167] managemon: close the state fd when md refuses to
  remove a device
 
 managemon_disk_remove() opens a new fd for the "state" attribute of a

@@ -1,7 +1,7 @@
 From 75e05dd36a102d708528f3276678ac8b1412bc5f Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Wed, 25 Nov 2026 17:53:42 +0500
-Subject: [PATCH 061/145] super-amd: amd_limit_trim gets the super from
+Subject: [PATCH 061/167] super-amd: amd_limit_trim gets the super from
  managemon too
 
 amd_mm_activate_spare() reads a->container once, as the monitor clears

@@ -1,7 +1,7 @@
 From c91fb88667993a775d60fb5aae03382a335ae413 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 11:41:39 +0500
-Subject: [PATCH 120/145] super-amd: RAIDABLE to RAID0, as rcadm -T -r0 does
+Subject: [PATCH 120/167] super-amd: RAIDABLE to RAID0, as rcadm -T -r0 does
 
 The AMD RAID User Guide has a RAIDABLE "transformed later to RAID0 or
 RAID1"; rcadm -T -r0 -a 1 -d 0 1 under rcraid 9.3.3-00302 records it as

@@ -1,7 +1,7 @@
 From d5243b9911c2465b2866c23b23015bf52490c605 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 12:15:15 +0500
-Subject: [PATCH 128/145] Grow: --add to a linear member array of a container
+Subject: [PATCH 128/167] Grow: --add to a linear member array of a container
 
 mdadm --grow --add refused a linear array of a container ("Cannot grow
 linear sub-arrays yet").  md cannot take the new device into the running

@@ -1,5 +1,93 @@
 # Changes
 
+## 1.6.6 — 2026-12-03
+
+**Update from 1.6.5.** 1.6.5 has five bugs that, after rare sequences of events, read old data, lose writes or
+change volumes you did not name. All were found in a VM or by reading the code, none on real hardware; each was
+reproduced in a VM and is gone with 1.6.6. If one of these happened to you, here is what to check.
+- **RAID0 → RAID10 with a failed new mirror.** If a new mirror failed or went missing during the migration and the
+  volume was assembled again (a reboot) before the migration ended, mdadm gave md that disk as in sync up to the
+  migration's mark, with the data it had when it failed: reads could return old data. Reproduced with 1.6.5; 1.4
+  to 1.6.4 have the same code, but 1.6.4 did not start the volume at all in the same test. RAIDABLE → RAID1 takes
+  the same path (by the code). To check: an `md` check (`echo check > /sys/block/mdX/md/sync_action`, then
+  `mismatch_cnt`); if the mirrors differ, compare your files with a backup and rebuild the disk that failed then
+  (`--fail`, `--remove`, `--add`; not tried).
+- **A RAID0 stripe size change that the AMD driver went on with.** Started by 1.6.5 (`--grow --chunk`), stopped,
+  continued by the AMD driver, stopped again and finished by Linux: what was written under the AMD driver to the
+  last part it had moved (in the tests 384 to 1536 sectors; by the layout up to a few MiB, at one place) was
+  replaced by the old data. Reproduced with AMD's Linux driver (rcraid 9.3.3-00302) in a VM. Only 1.6.5 changes the
+  stripe size of a RAID0. A RAID0 has no redundancy, so `md` check cannot see it: compare the files written while
+  the AMD driver migrated it with a backup.
+- **`--assemble --force` of one volume forced the others.** It put back the failed members of every volume of the
+  container that could not run, also when the name matched no volume; `--grow --add --force` to a Volume did the
+  same. Such a volume then starts with members that missed writes. 1.6.5. If you used it on a container where
+  another volume could not run: check that volume (`md` check, your files) before you trust it.
+- **`--kill-subarray` of a RAID0 or Volume being started.** In a container without `mdmon` (RAID0 and Volume
+  volumes only), a volume that udev started between mdadm's check and the deletion was deleted from the
+  configuration while md ran it, and the next volume's md array took its number. Found in 1.6.5 (in a VM, with a
+  delay put in to hit it); older releases not checked. A volume deleted by mistake keeps its data: `mdadm
+  --examine` of a member lists it with the command that creates it again over its data.
+- **A second failure during `--replace`.** If a member failed while another member of a RAID1, RAID5 or RAID10
+  was being replaced, and the volume could not do without the one replaced, 1.6.5 recorded the volume Offline
+  though md went on running it: after a reboot it was not assembled ("not safe to start"), and the BIOS and
+  Windows saw it failed; the data were whole. 1.6.6 cancels the replacement: the member stays in service, the
+  volume runs Critical and is rebuilt onto the spare in the failed member's place. A volume left Offline so:
+  `mdadm --assemble --force` with 1.6.6 (by the code).
+
+**Fixed.**
+- RAID0 → RAID10 started without the disk of one new mirror: the other new mirror sometimes stayed a spare and the
+  migration never ended until the next assembly (`mdmon` common code: the monitor did not wake the manager). 1.6.5.
+- With a right `mdadm.conf`, a disk the Windows driver had dropped from the set led mdadm to that disk's own
+  container: `mdadm -As` did not assemble the set's volume, and mdadm asked to "update mdadm.conf". 1.6.5.
+- A volume whose AMD name starts with `-` gets an md name starting with `_` (it was `/dev/md/-x`).
+- `--examine` showed AMD's task priority one step low (9 of 10 as 8 of 10).
+- The write cache from AMD's disk label changed the read cache of the disk too, and a disk with both caches off
+  kept its write cache off with the label on.
+- `--grow --add` left a Volume named `md_<name>` (`CREATE names=yes`) stopped on kernels 6.17 and later.
+- `mdadm --create` with other metadata on a disk taken out of a running AMD container dropped its map lock midway.
+- By the code: at the very end of a `--replace` `mdmon` could take the member replaced for failed (its disk then
+  not used as a spare until `mdmon` restarted); a disk freed or a spare role set could be undone by an `mdmon` that
+  another mdadm started at that moment; `--assemble --force` without `mdmon` did not report a failed write.
+
+**New.** `mdadm --monitor` says once, in its log (and in syslog with `--syslog`), that `mdadm.conf` names an AMD
+container by its old UUID; it is no event: no program is run, no mail sent.
+
+**Known issue: do not leave a RAID0 stripe size change unfinished and boot Windows.** With the AMD driver's write
+back cache on (the default), the Windows driver 9.3.3.218 gave up a change started by Linux at the first write to
+the part already moved (seen once, on real hardware): the volume fails in Windows and mdadm does not start it
+either, with 1.6.5 too. The data stay whole on the disks, but mdadm has no command yet that takes the change up
+again: do not create, delete or initialize anything on those disks, open an issue. Let mdadm finish the change
+before you boot Windows. With write back turned off before the change was started (the volume stopped: `mdadm
+--update-subarray=<n> --update=no-write-back <container>`) it went through while being written in Windows, every
+sector right (one try).
+
+**Other known issues.** The write cache setting of the AMD label is applied by `mdmon`, which does not run for a
+container whose volumes are all RAID0 or Volume: their disks keep the cache they have (`mdadm(8)` now says so).
+Otherwise as in 1.6.5.
+
+**Packaging.** The version only: the same upstream mdadm `2a52d0ba`, the same kernels for `md-bitmap-ext-dkms`
+(6.18.57 to 6.18.66, 7.3.0 to 7.3.7). The series has 167 patches.
+
+**Tests.** The suite now has stages for the features of 1.6.5 it lacked (75 to 99, 52 (d), 74 (b)), with small
+new fixtures from AMD's Linux driver, and for the fixes of 1.6.6 (100 to 104). 1189 checks in 117 stages
+pass in a VM: one, in stage 50, failed in the full run, as the test did not take a volume ID that starts with 0
+(fixed, repeated); two parts that need the kernel's md-linear were skipped.
+
+**Checked.**
+- In a VM (Debian 13, kernels 6.12 and 7.3.4, the emulated AMD controllers): each bug above with a test that fails
+  without its fix and passes with it (`--kill-subarray` with a delay put in). The project's larger set
+  on this code: 1208 checks, all pass; mdadm's own test suite: 69 pass, 0 fail, 1 skipped.
+- AMD's Linux driver (rcraid 9.3.3-00302) in emulation, going on with a RAID0 stripe size change this mdadm
+  started (3 disks 64 → 256 KiB and back, 3 → 4 disks and 64 → 256 KiB at once), written to, cut off and
+  finished by Linux: the volume reads as written (1.6.5: 384 to 1536 sectors old).
+- On real hardware (MSI X870E, BIOS 1.A93, kernel 7.3.7, packages 1.6.6-1): a RAID0 of two SSDs made a RAID10 onto
+  two HDDs, stopped midway, started without one HDD, written all over, the HDD back, stopped and assembled again:
+  the HDD was not taken with its old data but rebuilt at the end, every sector as written last, `md` check clean,
+  and Windows reads it right. A RAID0 stripe size change (3 disks, 64 to 256 KiB, 60 GiB) started by Linux, gone on
+  with by the Windows driver 9.3.3.218 while 20 GiB were written there (write back off), finished by Linux: every
+  sector right. The BIOS menu shows both volumes Normal.
+- Not tried: the BIOS menu and Windows after a cancelled replacement; RAIDABLE → RAID1 with a failed new mirror.
+
 ## 1.6.5 — 2026-12-02
 
 **Warning: a RAID10 reshape started under writes, kernels before 7.3.** A bug of md in the kernel (`raid10`; 6.1,

@@ -1,0 +1,104 @@
+From ea9e04f90bb698a993a31f13b88f20ac672014d8 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:11:28 +0500
+Subject: [PATCH 153/167] super-amd: a container UUID moved keeps the caller's
+ map lock
+
+amd_forgot_lowest() took and dropped the map lock around the map of
+the container whose lowest disk it dropped.  It runs whenever a label
+of a disk out of its running container is wiped - also from Kill() of
+another handler's write_init_super (mdadm -C -e1.2 on such a disk),
+under the map lock of Create's add_disks(): map_lock() did nothing
+there and map_unlock() dropped Create's lock midway.
+
+Update the map in one helper for both places the container UUID
+moves, amd_new_container_uuid() (under Manage_add()'s lock) and
+amd_forgot_lowest(): under the caller's lock if it holds it
+(map_locked()), else under its own.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 41 ++++++++++++++++++++++++++---------------
+ 1 file changed, 26 insertions(+), 15 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 91d6d5cd..8e926f14 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -8595,27 +8595,43 @@ static void amd_map_set_uuid(struct map_ent **map, struct map_ent *me,
+ 	free(path);
+ }
+ 
++/*
++ * The map of running container @devnm takes its new UUID, @uuid, under the
++ * map lock.  That is one per process and not nested (mapfile.c): if the
++ * caller holds it - Manage_add() until the disk is in, Create's add_disks()
++ * as another handler's write_init_super wipes a disk (Kill) - taking and
++ * dropping it here would drop the caller's.
++ */
++static void amd_map_container_uuid(char *devnm, int uuid[4])
++{
++	struct map_ent *map = NULL, *me;
++	bool locked = map_locked();
++
++	if (!locked)
++		map_lock(&map);
++	me = map_by_devnm(&map, devnm);
++	if (me)
++		amd_map_set_uuid(&map, me, uuid);
++	if (locked)
++		map_free(map);
++	else
++		map_unlock(&map);
++}
++
+ /*
+  * The container UUID comes from its lowest DeviceID (AMD records no ID of
+  * the disk set, see amd_container_uuid): a disk added with a lower one
+  * changes it.  Keep the map of the running container in step and say so -
+- * an mdadm.conf that names the container by UUID needs the new one.  The
+- * map is locked: we are called from add_to_super through Manage_add(),
+- * which holds the map lock (one per process, mapfile.c) until the disk is
+- * in - taking and dropping it here would drop Manage's.
++ * an mdadm.conf that names the container by UUID needs the new one.
+  */
+ static void amd_new_container_uuid(struct supertype *st, __u64 id,
+ 				   const char *name)
+ {
+-	struct map_ent *map = NULL, *me;
+ 	char buf[64];
+ 	int uuid[4];
+ 
+ 	amd_uuid("container", AMD_SERIAL, id, uuid);
+-	me = map_by_devnm(&map, st->container_devnm);
+-	if (me)
+-		amd_map_set_uuid(&map, me, uuid);
+-	map_free(map);
++	amd_map_container_uuid(st->container_devnm, uuid);
+ 	pr_err("%s has the lowest DeviceID now: the container UUID becomes %s (update mdadm.conf if it names the container)\n",
+ 	       name, amd_uuid_text(uuid, buf));
+ }
+@@ -18094,7 +18110,6 @@ out:
+ static void amd_forgot_lowest(struct supertype *st, char *devnm)
+ {
+ 	struct supertype *tst = dup_super(st);
+-	struct map_ent *map = NULL, *me;
+ 	int fd, uuid[4];
+ 	__u64 id = 0;
+ 	char buf[64];
+@@ -18109,11 +18124,7 @@ static void amd_forgot_lowest(struct supertype *st, char *devnm)
+ 	if (!id)
+ 		return;
+ 	amd_uuid("container", AMD_SERIAL, id, uuid);
+-	map_lock(&map);
+-	me = map_by_devnm(&map, devnm);
+-	if (me)
+-		amd_map_set_uuid(&map, me, uuid);
+-	map_unlock(&map);
++	amd_map_container_uuid(devnm, uuid);
+ 	pr_err("the UUID of container /dev/%s becomes %s (update mdadm.conf if it names the container)\n",
+ 	       devnm, amd_uuid_text(uuid, buf));
+ }
+-- 
+2.47.3
+

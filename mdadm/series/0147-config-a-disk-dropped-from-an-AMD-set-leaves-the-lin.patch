@@ -1,0 +1,91 @@
+From 90cecc7aba6f9062957fd89703eefc3381dee845 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:06:22 +0500
+Subject: [PATCH 147/167] config: a disk dropped from an AMD set leaves the
+ lines of the set alone
+
+conf_follow_container() takes a member listed with no device of the
+container as its own once the container runs, for the spare that comes
+after the members.  A disk the AMD driver dropped from its set lists
+the volumes of the set with none of its elements, and its own container
+runs as soon as mdadm -I has assembled it (map_update() before
+Incremental_container()), or before mdadm -As when udev did: then a
+right mdadm.conf was followed to that container - mdadm said to update
+it, and mdadm -As looked for the volume in the dropped disk's container
+("0 devices") and refused the container of the set.
+
+Take such a member only if it runs in this very container, as the
+volumes of a container its spare comes to do.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ config.c | 33 ++++++++++++++++++++++++++-------
+ 1 file changed, 26 insertions(+), 7 deletions(-)
+
+diff --git a/config.c b/config.c
+index b6c624b0..6aed7e6b 100644
+--- a/config.c
++++ b/config.c
+@@ -1304,11 +1304,29 @@ static bool names_container(struct mddev_ident *member,
+ 	       same_uuid(uuid, cont->uuid, 0);
+ }
+ 
++/*
++ * Does the member with UUID @uuid (as parse_uuid() reads it) run in the
++ * container with UUID @cont (as getinfo_super() gives it)?
++ */
++static bool member_runs_in(struct map_ent **map, int cont[4], int uuid[4],
++			   int swapuuid)
++{
++	struct map_ent *ce, *me;
++	int raw[4];
++
++	copy_uuid(raw, uuid, swapuuid);
++	ce = map_by_uuid(map, cont);
++	me = ce ? map_by_uuid(map, raw) : NULL;
++	return me && metadata_container_matches(me->metadata, ce->devnm);
++}
++
+ /*
+  * Does the container hold a member with UUID @uuid: with a device of the
+- * container in it, or any once the container runs (its spare comes)?  A
+- * disk the AMD driver dropped from its set still lists the volumes of the
+- * set, with none of its elements: that is not their container.
++ * container in it, or any when the member runs in it already (its spare
++ * comes, @running)?  A disk the AMD driver dropped from its set still
++ * lists the volumes of the set, with none of its elements: that is not
++ * their container - also once it runs as one of its own, as it does when
++ * mdadm -I has assembled it.
+  */
+ static bool holds_member(struct mdinfo *list, int uuid[4], int swapuuid,
+ 			 bool running)
+@@ -1357,7 +1375,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
+ 	struct map_ent *map = NULL;
+ 	int old[4], new[4], uuid[4];
+ 	char buf[40], text[40];
+-	bool own = false, asked = false, running = false;
++	bool own = false, asked = false;
+ 
+ 	if (!is_container(info->array.level) || !st->ss->container_content)
+ 		return;
+@@ -1381,13 +1399,14 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
+ 			continue;
+ 		if (!asked) {
+ 			content = st->ss->container_content(st, NULL);
+-			running = map_by_uuid(&map, info->uuid) != NULL;
+-			map_free(map);
+ 			asked = true;
+ 		}
+-		if (holds_member(content, m->uuid, st->ss->swapuuid, running))
++		if (holds_member(content, m->uuid, st->ss->swapuuid,
++				 member_runs_in(&map, info->uuid, m->uuid,
++						st->ss->swapuuid)))
+ 			break;
+ 	}
++	map_free(map);
+ 	sysfs_free(content);
+ 	if (!m)
+ 		return;
+-- 
+2.47.3
+

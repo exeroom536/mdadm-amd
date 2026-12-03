@@ -1,7 +1,7 @@
 From 0ba9e41f02dc656a19001d69f9197d40469033fe Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 03:10:47 +0500
-Subject: [PATCH 092/145] super-amd: show the AMD background scan;
+Subject: [PATCH 092/167] super-amd: show the AMD background scan;
  --update=background-scan
 
 LD Attribute 0x400 turns on the AMD driver's background scan (rcadm -M

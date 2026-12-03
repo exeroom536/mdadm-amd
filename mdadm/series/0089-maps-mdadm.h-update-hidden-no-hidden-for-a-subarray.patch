@@ -1,7 +1,7 @@
 From cececf1950ff02ab331a6871073df9986572dd03 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 03:06:58 +0500
-Subject: [PATCH 089/145] maps, mdadm.h: --update=hidden / no-hidden for a
+Subject: [PATCH 089/167] maps, mdadm.h: --update=hidden / no-hidden for a
  subarray
 
 AMD RAIDXpert2 can hide a volume from the OS (Hide / Un-Hide in the

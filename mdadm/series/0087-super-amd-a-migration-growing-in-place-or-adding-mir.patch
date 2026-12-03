@@ -1,7 +1,7 @@
 From 4f273645aaab65c6f954d95f10c6b746929e895f Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 00:42:20 +0500
-Subject: [PATCH 087/145] super-amd: a migration growing in place or adding
+Subject: [PATCH 087/167] super-amd: a migration growing in place or adding
  mirrors goes on degraded after a restart
 
 A member that failed in a RAID10 growing in place (mdadm --grow --size)

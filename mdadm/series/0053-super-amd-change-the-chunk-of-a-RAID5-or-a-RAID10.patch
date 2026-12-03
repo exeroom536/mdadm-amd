@@ -1,7 +1,7 @@
 From e1bca0e0fff2cd655ac1c9c4516d0a35a0a27c0e Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:54:21 +0500
-Subject: [PATCH 053/145] super-amd: change the chunk of a RAID5 or a RAID10
+Subject: [PATCH 053/167] super-amd: change the chunk of a RAID5 or a RAID10
 
 mdadm --grow <RAID5> --chunk=K (with --raid-devices=N or not) and
 <RAID10> --chunk=K, K one of the menu's 64, 128 and 256 KiB that divides

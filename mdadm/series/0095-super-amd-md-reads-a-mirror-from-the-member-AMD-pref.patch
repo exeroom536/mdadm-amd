@@ -1,7 +1,7 @@
 From 72d83b6e91f1e4201dfbda45e25ecf66e8973e1d Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 07:20:30 +0500
-Subject: [PATCH 095/145] super-amd: md reads a mirror from the member AMD
+Subject: [PATCH 095/167] super-amd: md reads a mirror from the member AMD
  prefers (PreferReadElement)
 
 LD PreferReadElement N (+0xA4) has the AMD drivers read every mirror set

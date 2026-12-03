@@ -1,7 +1,7 @@
 From c5c08d0a90fd88d415d5d222537f32d7f4d07fba Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 07:32:07 +0500
-Subject: [PATCH 145/145] Assemble: follow a container of mdadm.conf by its
+Subject: [PATCH 145/167] Assemble: follow a container of mdadm.conf by its
  members
 
 mdadm -As matches the lines of mdadm.conf in select_devices() itself,

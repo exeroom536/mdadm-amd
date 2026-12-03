@@ -1,7 +1,7 @@
 From fef6d77c5c962762178267f635cbeca929ce34a3 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 21:28:34 +0500
-Subject: [PATCH 131/145] sysfs: load_sys() takes off every newline at the end
+Subject: [PATCH 131/167] sysfs: load_sys() takes off every newline at the end
 
 md takes a new external metadata_version by copying the name in with
 its newline and only then cutting the newline off, and metadata_show()

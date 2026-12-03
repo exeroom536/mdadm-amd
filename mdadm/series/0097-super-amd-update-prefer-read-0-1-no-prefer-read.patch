@@ -1,7 +1,7 @@
 From efe753ebedf9f6916d51d1ba4981cff6afde6456 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 07:20:30 +0500
-Subject: [PATCH 097/145] super-amd: --update=prefer-read-0 / -1 /
+Subject: [PATCH 097/167] super-amd: --update=prefer-read-0 / -1 /
  no-prefer-read
 
 --update-subarray=N --update=prefer-read-0 or prefer-read-1 has the AMD

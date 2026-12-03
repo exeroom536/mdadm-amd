@@ -1,6 +1,6 @@
 # Test suite
 
-Functional tests of mdadm's AMD RAIDXpert2 support (`--metadata=amd`, `super-amd.c`): 1121 checks in 112
+Functional tests of mdadm's AMD RAIDXpert2 support (`--metadata=amd`, `super-amd.c`): 1189 checks in 117
 stages, on images of real AMD RAID disks, of disks made by the board's own RAID firmware in emulation, and of
 disks this mdadm makes. Everything runs on loop devices of sparse files (plus LIO SCSI disks backed by files for
 the udev stages); no real disk is touched unless you provide the optional AMD controller disks below.
@@ -13,11 +13,11 @@ array it finds, loads and unloads kernel modules, and puts udev rules and system
 - root, or a user with password-less `sudo`;
 - kernel modules `md_mod`, `raid0`, `raid1`, `raid10`, `raid456`, `loop`, `btrfs`, `dm_mod`; for stages 18, 89 and
   part of 39 the LIO loopback target (`target_core_mod`, `target_core_file`, `tcm_loop`) and configfs; for part
-  of 26 and of 92 `scsi_debug`; md `linear` only for stage 91;
+  of 26, 92 and 103 `scsi_debug`; md `linear` only for stage 91 and part of 103;
 - systemd (stage 39 runs `mdmon@` and `mdadm-last-resort@` units from the tree);
 - `gcc`, `python3`, `xz`, `btrfs-progs`, `e2fsprogs`, `util-linux` (`losetup`, `sfdisk`, `blkdiscard`, `lsblk`),
-  `dmsetup`, `udev`; for stage 40 also `xfsprogs`, `cryptsetup` and `lvm2`, for stage 79 and part of 53 `strace`
-  (stages and blocks without what they need are skipped);
+  `dmsetup`, `udev`; for stage 40 also `xfsprogs`, `cryptsetup` and `lvm2`, for stage 79 and part of 53, 103
+  and 104 `strace` (stages and blocks without what they need are skipped);
 - about 20 GB free in the work directory (`WORKDIR`, default `/var/tmp/mdadm-amd-tests`): images of up to 10 TB
   are sparse, and the volumes md resyncs live on a compressed btrfs image (16 GB, a few GB used);
 - 2 CPUs and 2 GB of RAM are enough.
@@ -63,8 +63,8 @@ images elsewhere; `ALLOW_MD=1` runs although md arrays are active. The output al
 and every check is written to the kernel log (`amd-test: ok …`), so `dmesg` shows which check the kernel
 messages belong to.
 
-The whole suite takes about 135 minutes in a VM with 2 vCPUs and 2 GB (Debian 13, kernel 6.12), each part of
-`PART=i/3` about 45; most of it is waiting for md (resync at chosen speeds, rebuilds stopped midway, the md
+The whole suite takes about 145 minutes in a VM with 2 vCPUs and 2 GB (Debian 13, kernel 6.12), each part of
+`PART=i/3` about 50; most of it is waiting for md (resync at chosen speeds, rebuilds stopped midway, the md
 bitmap daemon), not CPU. Without the AMD controller disks six blocks are skipped (in stages 21, 23, 27, 77, 95
 and 96).
 
@@ -176,6 +176,11 @@ about the X399 fixture (its dump has no LBA 0), printed by `-E` inside checks.
 | 97 | `--grow --chunk` of a RAID0, recorded as an AMD migration (the packets, the log by whole stripes of both layouts), md reshaping it; down and back up, with `--raid-devices`; `-S` midway and assembly from the mark, also a mark off a stripe boundary |
 | 98 | a late reshape manager (stopped by an `LD_PRELOAD` shim) while the array was stopped and assembled again under the same name: it does not touch the new array and exits, AMD and IMSM (needs `gcc`) |
 | 99 | md's `metadata_version` with an extra newline: `--detail --export`, the volume number, the container freeze and `--kill-subarray` renumbering are right |
+| 100 | `mdadm --monitor` says once (stderr, the journal of a monitor service; with `--syslog` also syslog) that `mdadm.conf` names a container by its old UUID; nothing with a right `mdadm.conf` or another volume's line |
+| 101 | a RAID0 chunk change the AMD driver carried on to a mark inside a stripe md moves, written in the new layout there: `-I` puts that part back into the old layout and md goes on from the stripe's start (forwards, onto more disks at once, backwards), also after `-I` killed as it writes the log; the data as written (needs `gcc`) |
+| 102 | another member failing during `--replace` (RAID1, RAID5, RAID10, at the start, midway, after md ended it with mdmon stopped, in another RAID10 column; a power cut around it): the replacement dropped or ended as recorded, the volume CRITICAL, not OFFLINE, assembled again with the data intact |
+| 103 | fixes found by reading the code: a dropped disk back with a right `mdadm.conf`; `-A --force` of one volume leaves the others alone; `--grow --add` of a Volume named `md_<name>`; Create's map lock while the container UUID moves (needs `strace`); TaskPriority shown as 9; the write cache from the label changes WCE only (needs `scsi_debug`); an AMD name with a leading `-` |
+| 104 | after a RAID0 → RAID10 migration cut short without one of its new mirrors: that disk stays out of md when assembled again midway, the end CRITICAL, rebuilt in place when it is back; the monitor thread late (`strace`): the other new mirror still recovered |
 
 Fixtures and where they come from: [fixtures/README.md](fixtures/README.md). `helpers/` has the scripts that
 forge metadata with valid checksums for some stages; `../tools/amdraid_dump.py` parses it.

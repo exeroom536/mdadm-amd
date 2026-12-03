@@ -1,7 +1,7 @@
 From 0a1c2fca354bca27504afc28981068ede52036a5 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:54:04 +0500
-Subject: [PATCH 049/145] super-amd: grow volumes in place, and a RAID0 into a
+Subject: [PATCH 049/167] super-amd: grow volumes in place, and a RAID0 into a
  RAID10
 
 The AMD driver (rcadm -T, RAIDXpert2) changes a volume by a migration:

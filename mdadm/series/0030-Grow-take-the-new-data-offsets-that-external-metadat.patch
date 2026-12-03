@@ -1,7 +1,7 @@
 From 9af7802465c634d8ebbdd4740db69a6cc5f11641 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:08 +0500
-Subject: [PATCH 030/145] Grow: take the new data offsets that external
+Subject: [PATCH 030/167] Grow: take the new data offsets that external
  metadata records
 
 A reshape that moves the data needs a new_offset for each device.

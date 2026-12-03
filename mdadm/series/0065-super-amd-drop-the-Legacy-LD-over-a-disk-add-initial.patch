@@ -1,7 +1,7 @@
 From 5eea9769b8d1aba49e2fb19fe93c6350272a2849 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 07:12:05 +0500
-Subject: [PATCH 065/145] super-amd: drop the Legacy LD over a disk --add
+Subject: [PATCH 065/167] super-amd: drop the Legacy LD over a disk --add
  initializes
 
 The BIOS menu records every blank disk, at its first configuration write,

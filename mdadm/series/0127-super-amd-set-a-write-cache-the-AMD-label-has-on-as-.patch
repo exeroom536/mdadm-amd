@@ -1,7 +1,7 @@
 From acfc854f3edeadd049ad1f2a9c9a9737776f493a Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 15:27:47 +0500
-Subject: [PATCH 127/145] super-amd: set a write cache the AMD label has on, as
+Subject: [PATCH 127/167] super-amd: set a write cache the AMD label has on, as
  the AMD driver does
 
 The AMD driver sets the disk's write cache as its label has it each time

@@ -1,7 +1,7 @@
 From 3a43d1c43ffc7d11d8dc86ad0be214c2090e68ec Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 14:49:42 +0500
-Subject: [PATCH 130/145] Grow: wait for a delayed reshape a second at a time
+Subject: [PATCH 130/167] Grow: wait for a delayed reshape a second at a time
 
 The reshape child looks at /proc/mdstat before it manages the reshape:
 "DELAYED", or no progress yet, makes it wait for the next md event, up to

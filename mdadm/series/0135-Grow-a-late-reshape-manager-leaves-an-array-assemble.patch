@@ -1,7 +1,7 @@
 From e61cd903ddfa891a45e84044bc2f9e5d2e1951da Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 22:04:26 +0500
-Subject: [PATCH 135/145] Grow: a late reshape manager leaves an array
+Subject: [PATCH 135/167] Grow: a late reshape manager leaves an array
  assembled again alone
 
 The child of --grow that manages a reshape may get to the array long

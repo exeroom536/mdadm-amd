@@ -1,0 +1,32 @@
+From 53c072e856dcbcdfeab3e611faead0f149ef3f3f Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 19:25:19 +0500
+Subject: [PATCH 167/167] mdadm.8: the cache setting of an AMD label is applied
+ where mdmon runs
+
+mdmon sets the write cache an AMD label names as it takes a volume
+over.  It does not run for a container whose volumes are all RAID0 or
+Volume, so their disks keep the cache they have: say so.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ mdadm.8.in | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/mdadm.8.in b/mdadm.8.in
+index be2518c3..0915f5aa 100644
+--- a/mdadm.8.in
++++ b/mdadm.8.in
+@@ -622,7 +622,8 @@ is set so by mdmon as well, through the disk's
+ ("write through" or "write back"), as the AMD driver does each time it
+ starts; the kernel log says so.  A cache left as the disk has it (a new
+ label) is not changed, nor is read-ahead (hdparm \-A sets that) or an
+-NVMe disk.
++NVMe disk, nor the disks of a container with RAID0 and Volume volumes
++alone: mdmon does not run for those.
+ .B \-\-examine
+ shows the setting of the disk.
+ .IP
+-- 
+2.47.3
+

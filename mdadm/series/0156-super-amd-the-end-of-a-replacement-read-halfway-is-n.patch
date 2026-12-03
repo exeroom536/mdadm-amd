@@ -1,0 +1,71 @@
+From 75ca2a4f096509ce6e7d415f6f6639d1b594aac7 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:15:50 +0500
+Subject: [PATCH 156/167] super-amd: the end of a replacement read halfway is
+ no failed member
+
+md ends a replacement setting In_sync on the spare first, then Faulty
+on the member it replaced (raid1/raid10/raid5 *_spare_active), and the
+monitor reads the spare first: managemon adds a device at the head of
+a->info.devs.  A pass reading between the two saw the member failed
+and the spare not in sync, so amd_replace_step() failed the member's
+element, logged "member failed while replaced" and marked its disk
+md_failed - not taken as a spare again until mdmon restarts - though
+the replacement ended right.
+
+Read the spare's state again before failing the member: in sync, it
+is the end, which the next pass records.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 27 +++++++++++++++++++++++++++
+ 1 file changed, 27 insertions(+)
+
+diff --git a/super-amd.c b/super-amd.c
+index 8e926f14..e7a37e69 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -12003,6 +12003,30 @@ static void amd_mirror_failed(struct amd_super *super, struct amd_vol *v,
+ 			}
+ }
+ 
++/*
++ * Is @dev in sync now - read again, not as the monitor read it this pass?
++ * md sets In_sync on a replacement before Faulty on the member it replaces
++ * (raid1/raid10/raid5 *_spare_active), and the monitor reads the spare
++ * first (managemon adds a device at the head of a->info.devs): a pass that
++ * reads between the two sees the member failed and the spare not in sync.
++ */
++static bool amd_dev_insync_now(const struct mdinfo *dev)
++{
++	char buf[SYSFS_MAX_BUF_SIZE], *cp;
++	ssize_t n;
++
++	if (!is_fd_valid(dev->state_fd))
++		return false;
++	n = pread(dev->state_fd, buf, sizeof(buf) - 1, 0);
++	if (n <= 0)
++		return false;
++	buf[n] = '\0';
++	for (cp = buf; cp; cp = strchr(cp, ','), cp = cp ? cp + 1 : NULL)
++		if (sysfs_attr_match(cp, map_memb_state(MEMB_STATE_IN_SYNC)))
++			return true;
++	return false;
++}
++
+ /*
+  * md's two devices in the slot of @v whose member it replaces (mdadm
+  * --replace, recorded as a rebuild: amd_spare_update): the member, and the
+@@ -12057,6 +12081,9 @@ static void amd_replace_step(struct active_array *a, struct amd_vol *v)
+ 		return;
+ 	}
+ 	if (member && (member->curr_state & DS_FAULTY) && !amd_slot_failed(v, n)) {
++		/* the end of the replacement, read halfway: the next pass has it */
++		if (spare && amd_dev_insync_now(spare))
++			return;
+ 		v->el[n].flags = (v->el[n].flags & ~__cpu_to_le32(AMD_ELEMENT_MISSING)) |
+ 				 __cpu_to_le32(AMD_ELEMENT_FAILED);
+ 		super->config_dirty = 1;
+-- 
+2.47.3
+

@@ -1,7 +1,7 @@
 From f3f8939161d833ad54f6d4e6404658fc4d1ad6bc Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 18:13:24 +0500
-Subject: [PATCH 077/145] super-amd: a disk back after the AMD driver lost it
+Subject: [PATCH 077/167] super-amd: a disk back after the AMD driver lost it
  is a RAIDCore disk again
 
 The AMD driver gives the PD of a disk whose label it cannot read no

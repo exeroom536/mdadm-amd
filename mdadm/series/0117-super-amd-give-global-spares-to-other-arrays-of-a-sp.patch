@@ -1,7 +1,7 @@
 From 9910c36d1691dee6848e99839bb7e740e2102a0d Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 13:03:05 +0500
-Subject: [PATCH 117/145] super-amd: give global spares to other arrays of a
+Subject: [PATCH 117/167] super-amd: give global spares to other arrays of a
  spare group (getinfo_super_disks)
 
 mdadm --monitor moves a spare to a degraded array of the same spare

@@ -1,7 +1,7 @@
 From 23253cb6e9b6b68b76d7e6e09a7499fe5d7af11f Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 05:12:09 +0500
-Subject: [PATCH 074/145] Grow: leave the one-volume rule of a takeover to the
+Subject: [PATCH 074/167] Grow: leave the one-volume rule of a takeover to the
  metadata
 
 remove_disks_for_takeover() refused a takeover of a member array whose

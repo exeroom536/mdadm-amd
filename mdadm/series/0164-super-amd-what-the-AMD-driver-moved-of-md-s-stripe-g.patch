@@ -1,0 +1,165 @@
+From 8024881c4b3a27906973d3fbc3842da7af75f38e Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 15:10:58 +0500
+Subject: [PATCH 164/167] super-amd: what the AMD driver moved of md's stripe
+ goes back where it was
+
+The AMD driver goes on with a migration of a RAID0 to another chunk in
+regions of its own (RC_TransformProtectSize: 3 x 1 64 -> 256 KiB 0x7f80,
+3 -> 4 disks and 64 -> 256 KiB 0x7e00), which end within a stripe md
+moves (amd_md_stripe: 0x600, 0x1800).  At assembly amd_reshape_mark()
+takes the log's mark down to that stripe's start (backwards: up to its
+end), and md copies the part the AMD driver had moved again, from the
+old layout.  But the AMD driver writes a region it has moved to the new
+layout only: what it was given there since was lost.  rcraid 9.3.3-00302
+in a VM went on with our 64 -> 256 KiB, was written to below its mark
+and cut off; mdadm finished it with 384 sectors of the old data in the
+volume (1536 with 3 -> 4 disks at once, 384 backwards).
+
+recover_backup_amd() now puts that part back where its data were, from
+the new layout, before md runs, and writes the log at md's mark: copied
+again, by md or by the AMD driver, the data are the same from either
+place.  Stopped before the log is written, the log still has the AMD
+driver's mark and the new layout is as it was: the part goes back again.
+Its old place is no one else's - the new layout lies 0x4800 sectors a
+data element off the old, more than a stripe of md.  Our own marks are
+on md's stripes: nothing changes for them.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 97 +++++++++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 90 insertions(+), 7 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 7d47a197..bf24e900 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -5432,9 +5432,8 @@ static unsigned long long amd_reshape_end(const struct amd_vol *v)
+  * backwards (amd_data_up), from the end.  Where md can go on from
+  * (amd_md_stripe): the AMD driver's regions of a RAID0 to another chunk
+  * may end within a stripe md moves (amd_move_size).  md copies the part of
+- * it below the mark (backwards: above) again, from where its data still
+- * are: the new layout lies 0x4800 sectors a data element off the old, more
+- * than a region and a stripe.
++ * it below the mark (backwards: above) again, from where its data were -
++ * put back there first at assembly (amd_reshape_mark_back).
+  */
+ static unsigned long long amd_reshape_mark(struct amd_super *super,
+ 					   struct amd_vol *v)
+@@ -15132,6 +15131,88 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
+ 	return 1;
+ }
+ 
++/*
++ * amd_reshape_mark_back: volume sectors @from to @to of @v back where the
++ * LD the migration starts from has them, from the LD made - each stripe of
++ * the old layout over them read whole, the part in the range taken from
++ * the new layout, written whole (a RAID5's parity anew) -, flushed.  0, 1
++ * if an element is missing (nothing written), or -1.
++ */
++static int amd_move_back(struct amd_super *super, struct amd_vol *v,
++			 unsigned long long from, unsigned long long to)
++{
++	const struct amd_ld *s = v->ld;
++	unsigned long long ss = amd_stripe_sectors(s), at, lo, hi;
++	int fds[AMD_MAX_PD], i, rv = -1;
++	char *stripe = amd_alloc((ss + amd_ld_nel(s) * amd_chunk_sectors(s)) *
++				 AMD_SECTOR);
++	char *part = amd_alloc(ss * AMD_SECTOR);
++
++	amd_get_fds(super, v->link, fds);
++	if (!stripe || !part)
++		goto out;
++	for (i = 0; i < amd_ld_nel(v->link); i++)
++		if (!is_fd_valid(fds[i])) {
++			rv = 1;
++			goto out;
++		}
++	for (at = from / ss * ss; at < to; at += ss) {
++		lo = max(at, from);
++		hi = min(at + ss, to);
++		if (amd_stripe_io(s, fds, at, stripe, 0, 1) != 0 ||
++		    amd_range_get(v->link, fds, lo, hi - lo, part) != 0)
++			goto out;
++		memcpy(stripe + (lo - at) * AMD_SECTOR, part,
++		       (hi - lo) * AMD_SECTOR);
++		if (amd_stripe_io(s, fds, at, stripe, 0, 0) != 0)
++			goto out;
++	}
++	rv = amd_sync_fds(v->link, fds);
++out:
++	amd_put_fds(super, v->link, fds);
++	free(stripe);
++	free(part);
++	return rv;
++}
++
++/*
++ * recover_backup_amd: the AMD driver's mark in the log of a migration to
++ * another chunk within a stripe md moves (amd_reshape_mark) - md goes on
++ * from that stripe's start (backwards: its end) and copies the part the
++ * AMD driver has moved again, from where its data were.  But the AMD
++ * driver writes a region it has moved to the new layout only (so does
++ * manage_reshape_amd let md), and what it was given there since is not
++ * where they were: copied again, it would be lost (rcraid 9.3.3-00302 went
++ * on with a migration of ours, written to there, power cut: q32e1).  That
++ * part goes back there first, from the new layout, then the log has md's
++ * mark: copied again by md or the AMD driver, after a crash too, the data
++ * are the same from either place.  Stopped before the log, the log still
++ * has the AMD driver's mark, the new layout is as it was, the part goes
++ * back again.  Its old place is no one's but its own: the new layout lies
++ * 0x4800 sectors a data element off the old, more than a stripe.  0, or 1
++ * if that cannot be done: the volume is not started.
++ */
++static int amd_reshape_mark_back(struct amd_super *super, int vol)
++{
++	struct amd_vol *v = &super->vol[vol];
++	unsigned long long mark = amd_tlog_scan(super, v, v->link,
++						AMD_TRANSFORM_NORMAL, 1);
++	unsigned long long md = amd_reshape_mark(super, v);
++
++	/* no log: nothing moved yet (backwards md goes on from the end) */
++	if (!mark || mark == md)
++		return 0;
++	if (amd_move_back(super, v, min(mark, md), max(mark, md)) != 0 ||
++	    amd_tlog_write(super, v, v->link, 0, md, AMD_TRANSFORM_NORMAL) != 0) {
++		pr_err("subarray-%d: cannot put what the AMD driver moved between %llu and %llu back where it was, for md to go on from %llu\n",
++		       vol, min(mark, md), max(mark, md), md);
++		return 1;
++	}
++	pr_err("subarray-%d: what the AMD driver moved between %llu and %llu put back where it was: md goes on from %llu, where stripes of both layouts end\n",
++	       vol, min(mark, md), max(mark, md), md);
++	return 0;
++}
++
+ /*
+  * Assembly of a volume md reshapes onto more disks (Assemble.c
+  * restore_backup), before md runs it: data moving down, nothing to
+@@ -15149,7 +15230,8 @@ static int manage_reshape_amd(int afd, struct mdinfo *sra,
+  * it).  The stripes are written while the volume is assembled, before md
+  * runs it.  1 if that cannot be done: the volume is not started.  Data
+  * moving back up (amd_data_up) never overwrite their own old place:
+- * nothing to restore either.
++ * nothing to restore either.  Down or up, but for what the AMD driver
++ * moved of a stripe md moves again (amd_reshape_mark_back).
+  */
+ static int recover_backup_amd(struct supertype *st, struct mdinfo *info)
+ {
+@@ -15164,10 +15246,11 @@ static int recover_backup_amd(struct supertype *st, struct mdinfo *info)
+ 	if (!super || vol < 0 || vol >= super->nvol)
+ 		return 0;
+ 	v = &super->vol[vol];
+-	if (v->grow != AMD_GROW_RESHAPE || amd_transform_copied(v) ||
+-	    !amd_data_gap(amd_ld_elements(v->ld), AMD_MIB) ||
+-	    amd_data_up(v->ld, v->link))
++	if (v->grow != AMD_GROW_RESHAPE || amd_transform_copied(v))
+ 		return 0;
++	if (!amd_data_gap(amd_ld_elements(v->ld), AMD_MIB) ||
++	    amd_data_up(v->ld, v->link))
++		return amd_reshape_mark_back(super, vol);
+ 	end = amd_log_data_range(v->ld, v->link);
+ 	mark = amd_tlog_pick(super, v, v->link, AMD_TRANSFORM_NORMAL, 1, &log);
+ 	/*
+-- 
+2.47.3
+

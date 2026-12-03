@@ -1,7 +1,7 @@
 From 8ef6cb13a39e69ea3c42b26a49348a93fa9a6df1 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 03:19:16 +0500
-Subject: [PATCH 100/145] Create: let a metadata handler zero the members of a
+Subject: [PATCH 100/167] Create: let a metadata handler zero the members of a
  new array
 
 --write-zeroes zeroes [data_offset, size) of each disk Create opens.  For

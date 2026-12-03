@@ -1,7 +1,7 @@
 From 7be10b8c2ea71a3b52de6c621e2f92adcb52232a Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 21:28:34 +0500
-Subject: [PATCH 132/145] super-amd: renumber a member array whatever newlines
+Subject: [PATCH 132/167] super-amd: renumber a member array whatever newlines
  md shows
 
 amd_md_renumber() reads md/metadata_version itself (the monitor: no

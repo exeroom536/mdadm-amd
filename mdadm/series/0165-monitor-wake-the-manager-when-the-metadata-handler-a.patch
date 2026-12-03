@@ -1,0 +1,58 @@
+From 18dc0585df8171d8642051bd6a62c5243bcbb581 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 18:09:53 +0500
+Subject: [PATCH 165/167] monitor: wake the manager when the metadata handler
+ asks for a check
+
+A metadata handler may set check_degraded on an array itself, from the
+monitor's own calls into it - set_array_state, set_disk, sync_metadata:
+super-amd does when it records a member as missing as the array leaves
+read-only, which leaves a spare free for another slot.  read_and_act()
+signals the manager only for the reasons it found itself, so the request
+waits for the next mdstat event.  The manager checks a new array at once
+(manage_new), possibly before the monitor's first pass over it; then that
+check found nothing to do, and a degraded array left idle makes no further
+event: the spare is never added.
+
+Seen with AMD RAIDXpert2 metadata: a RAID0 becoming a RAID10, started
+with -R without the disk of one new mirror, stayed [4/2] for good - the
+other new mirror sat in the container, the migration never ended
+(1 in 5 to 10 runs; every run with the monitor thread delayed 0.3 s).
+
+After the pass, signal the manager if any array still has check_degraded
+set.  A request the manager holds back (an update pending) only gets it
+woken once more per monitor pass.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ monitor.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/monitor.c b/monitor.c
+index 768e1b01..1ca6d032 100644
+--- a/monitor.c
++++ b/monitor.c
+@@ -933,6 +933,20 @@ static int wait_and_act(struct supertype *container, int nowait)
+ 				reconcile_failed(*aap, mdi);
+ 	}
+ 
++	/*
++	 * The metadata handler may ask for an array to be checked itself
++	 * (set_array_state, set_disk, sync_metadata: a member it has just
++	 * recorded as missing leaves a spare free for a slot).  The manager
++	 * may have checked that array already in this pass, before the
++	 * request: without a signal it would sleep until the next mdstat
++	 * event, which a degraded array left idle never makes.
++	 */
++	for (a = *aap; a; a = a->next)
++		if (a->container && !a->to_remove && a->check_degraded) {
++			signal_manager();
++			break;
++		}
++
+ 	return rv;
+ }
+ 
+-- 
+2.47.3
+

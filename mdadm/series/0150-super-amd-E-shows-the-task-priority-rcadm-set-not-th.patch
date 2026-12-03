@@ -1,0 +1,64 @@
+From 5dd30eb5d2801edfbe266ac99e4fd52f686f0540 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 14:09:28 +0500
+Subject: [PATCH 150/167] super-amd: -E shows the task priority rcadm set, not
+ the one below
+
+rcadm -p k writes 0x63 for 1, 1 for 10 and 110 - 10 k between them
+(0x5a for 2 ... 0x14 for 9: the table of rcadm -C -p under rcraid
+9.3.3-00302); amd_task_priority() took 100 - 10 k, so the 0x14 of the
+BIOS menu showed as "8 of 10" and the 0x5a of -p 2 as none.  Read
+the field once.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 96bee77b..47378d6d 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -6972,7 +6972,7 @@ static void amd_print_driver(const struct amd_ld *ld, int w)
+ 
+ /*
+  * TaskPriority (+0xA8) as the priority 1 to 10 of rcadm -C -p and -M -p:
+- * 1 is 0x63, k 100 - 10 k, 10 is 1 (rcraid 9.3.3-00302, q26pref) - the
++ * 1 is 0x63, k 110 - 10 k, 10 is 1 (rcraid 9.3.3-00302, q26pref) - the
+  * delay RC_GenDelay @0017ee00 puts between the steps of a task; the BIOS
+  * menu writes 0x14, priority 9.  0 if it is none of them.
+  */
+@@ -6981,7 +6981,7 @@ static int amd_task_priority(__u32 delay)
+ 	int k;
+ 
+ 	for (k = 1; k <= 10; k++)
+-		if (delay == (k == 1 ? 0x63u : k == 10 ? 1u : 100u - 10 * k))
++		if (delay == (k == 1 ? 0x63u : k == 10 ? 1u : 110u - 10 * k))
+ 			return k;
+ 	return 0;
+ }
+@@ -6994,7 +6994,7 @@ static void amd_print_volume(struct amd_super *super, int vol)
+ 	char name[AMD_NAME_LEN + 1], nbuf[64];
+ 	const char *state;
+ 	unsigned int from;
+-	int i, uuid[4];
++	int i, prio, uuid[4];
+ 
+ 	amd_volume_uuid(super, vol, uuid);
+ 	amd_volume_name(ld, name, sizeof(name));
+@@ -7113,9 +7113,9 @@ static void amd_print_volume(struct amd_super *super, int vol)
+ 			printf("     AMD Prefer Read : any mirror\n");
+ 	}
+ 	/* how fast the AMD driver runs its tasks (RC_GenDelay, amd_task_priority) */
+-	if (amd_task_priority(__le32_to_cpu(ld->task_priority)))
+-		printf("   AMD Task Priority : %d of 10 (0x%x)\n",
+-		       amd_task_priority(__le32_to_cpu(ld->task_priority)),
++	prio = amd_task_priority(__le32_to_cpu(ld->task_priority));
++	if (prio)
++		printf("   AMD Task Priority : %d of 10 (0x%x)\n", prio,
+ 		       __le32_to_cpu(ld->task_priority));
+ 	else
+ 		printf("   AMD Task Priority : 0x%x\n",
+-- 
+2.47.3
+
