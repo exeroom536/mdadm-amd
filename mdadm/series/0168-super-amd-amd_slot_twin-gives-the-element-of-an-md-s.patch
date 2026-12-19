@@ -1,0 +1,82 @@
+From 62fc03242542bfcfe0e13c53d516db95054cf8a8 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 08:07:19 +0500
+Subject: [PATCH 168/178] super-amd: amd_slot_twin() gives the element of an md
+ slot in the other LD copy
+
+amd_fail_element() finds the element of md slot n in the second copy of
+the LD while a transform runs: the same element, or the one of the LD a
+migration starts from.  The recovery of a migration (mdadm -A --force)
+needs the same, so it becomes a function.  No change of behaviour.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 40 ++++++++++++++++++++++++----------------
+ 1 file changed, 24 insertions(+), 16 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 756267d4..31d02d24 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -1207,6 +1207,28 @@ static struct amd_element *amd_other_elements(const struct amd_vol *v)
+ 				     amd_link_elements(v);
+ }
+ 
++/*
++ * The element of md slot @n of @v in the other copy of the LD while a
++ * transform runs, or NULL: the same element - or [0][0] of a RAIDABLE's
++ * RAID1, member i of a RAID0 for [i][0] of the RAID10 it becomes, an
++ * element of the LD moving onto more disks for the same one of the LD it
++ * becomes.
++ */
++static struct amd_element *amd_slot_twin(const struct amd_vol *v, int n)
++{
++	struct amd_element *other = amd_other_elements(v);
++
++	if (other)
++		return &other[n];
++	if (v->grow == AMD_GROW_MIRROR)
++		return &amd_link_elements(v)[n];
++	if (v->grow == AMD_GROW_MIRRORS && n % 2 == 0)
++		return &amd_ld_elements(v->ld)[n / 2];
++	if (v->grow == AMD_GROW_RESHAPE && n < amd_ld_nel(v->ld))
++		return &amd_ld_elements(v->ld)[n];
++	return NULL;
++}
++
+ /*
+  * md slot @slot of @v is one the recorded migration copies onto: the mirror
+  * a RAIDABLE grows by, past its one element, or the new mirror [i][1] of
+@@ -11913,27 +11935,13 @@ static int amd_set_array_state(struct active_array *a, int consistent)
+ static int amd_fail_element(struct amd_super *super, struct amd_vol *v, int n,
+ 			    __u32 mark)
+ {
+-	struct amd_element *el = &v->el[n], *other = amd_other_elements(v);
++	struct amd_element *el = &v->el[n];
+ 	__u32 flags = __le32_to_cpu(el->flags);
+ 
+ 	if (flags & AMD_ELEMENT_FAILED)
+ 		return 0;
+ 	el->flags = __cpu_to_le32(flags | mark);
+-	/*
+-	 * The same element in the other copy - or [0][0] of a RAIDABLE's
+-	 * RAID1, member i of a RAID0 for [i][0] of the RAID10 it becomes, an
+-	 * element of the LD moving onto more disks for the same one of the
+-	 * LD it becomes.
+-	 */
+-	el = NULL;
+-	if (other)
+-		el = &other[n];
+-	else if (v->grow == AMD_GROW_MIRROR)
+-		el = &amd_link_elements(v)[n];
+-	else if (v->grow == AMD_GROW_MIRRORS && n % 2 == 0)
+-		el = &amd_ld_elements(v->ld)[n / 2];
+-	else if (v->grow == AMD_GROW_RESHAPE && n < amd_ld_nel(v->ld))
+-		el = &amd_ld_elements(v->ld)[n];
++	el = amd_slot_twin(v, n);
+ 	if (el)
+ 		el->flags |= __cpu_to_le32(mark);
+ 	if (v->link)
+-- 
+2.47.3
+

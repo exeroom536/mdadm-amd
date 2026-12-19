@@ -1,7 +1,7 @@
-From 92266f5aeb95f850a2aeb03c5332b597cf9ee869 Mon Sep 17 00:00:00 2001
+From 1b311928939384320c5575c4096fad90c209acf6 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:51:48 +0500
-Subject: [PATCH 001/167] Manage: pass force and verbose to Manage_remove() in
+Subject: [PATCH 001/178] Manage: pass force and verbose to Manage_remove() in
  their order
 
 Manage_remove() takes force before verbose, but Manage_subdevs() has
@@ -24,10 +24,10 @@ Fixes: 1ab9ed2afb7c ("Add 'force' flag to *hot_remove_disk().")
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/Manage.c b/Manage.c
-index 53eb1239..83ce1e1d 100644
+index a299306f..025a88e5 100644
 --- a/Manage.c
 +++ b/Manage.c
-@@ -1656,7 +1656,7 @@ int Manage_subdevs(char *devname, int fd,
+@@ -1654,7 +1654,7 @@ int Manage_subdevs(char *devname, int fd,
  				pr_err("Cannot remove disks from a \'member\' array, perform this operation on the parent container\n");
  				rv = -1;
  			} else
@@ -37,7 +37,7 @@ index 53eb1239..83ce1e1d 100644
  			close_fd(&sysfd);
  
 
-base-commit: 2a52d0baa827e8b8c9249db6991a267bec018dc2
+base-commit: 584896273b9cb44b981dd5cf0c59e8b65ff563b5
 -- 
 2.47.3
 

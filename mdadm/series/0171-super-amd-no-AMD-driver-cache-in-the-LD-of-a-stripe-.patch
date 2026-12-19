@@ -1,0 +1,111 @@
+From 525c02980bd5420b58e8eb334eb05d9d971afb77 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 13:50:56 +0500
+Subject: [PATCH 171/178] super-amd: no AMD driver cache in the LD of a stripe
+ change, until it ends
+
+A chunk change is a migration only mdadm starts: the AMD software always
+copies the CacheTagSize into the LD it makes (RC_CreateTransformRaidArray).
+The AMD driver's cache sizes a cache tag of the moved part by the LD made
+but counts its dirty and valid buffers by the volume's (rcblob
+RC_GetCacheLock against RC_IsTagDirty, RC_CacheFlushNextRegionStart): with
+read-ahead or write back - the default of mdadm -C, as of the BIOS menu -
+it hangs or fails I/O of the moved part.  Seen with a RAID0 64 -> 256 KiB
+stopped midway in Linux: the Windows driver 9.3.3.218 failed the migration
+at the first write there (hardware, and 3 of 3 in a VM; read-ahead alone
+hung 3 of 4), rcraid 9.3.3-00302 failed the writes (write back) or the
+reads (read-ahead) 3 of 3.  With the LD made without them, 3 of 3 each
+went through.
+
+mdmon now records the LD a migration makes with the volume's cache, none
+while the chunks differ (amd_link_cache), also in one an mdadm before
+this recorded, and in --update-subarray; the volume's LD keeps the setting
+and the LD made gets it back as the migration ends.  The AMD driver ends
+one with the cache of the LD made: off.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 39 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/super-amd.c b/super-amd.c
+index fde5224f..2ec1ad3a 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -13226,6 +13226,32 @@ static void amd_grow_fields(const struct amd_super *super, struct amd_ld *t,
+ 	t->generation = __cpu_to_le64(super->generation);
+ }
+ 
++/*
++ * The AMD driver's cache in the LD a migration of volume @v makes: the
++ * volume's - none while the chunk changes.  The AMD software never changes
++ * it (RC_CreateTransformRaidArray copies the CacheTagSize), and the AMD
++ * driver's cache does not cope with two: it sizes a cache tag of the moved
++ * part by the LD made, its dirty and valid buffers by the volume's (rcblob
++ * RC_GetCacheLock against RC_IsTagDirty, RC_CacheFlushNextRegionStart).
++ * With write back the Windows driver 9.3.3.218 hung the first write there
++ * and failed the migration, with read-ahead it hung reads; rcraid
++ * 9.3.3-00302 failed them (notes/agent-q33wb.md).  The volume's own LD
++ * keeps the setting: the LD made gets it back as the migration ends
++ * (amd_end_grow; the AMD driver ends one with the LD made as it is).
++ * 1 if changed.
++ */
++static int amd_link_cache(struct amd_vol *v)
++{
++	__le32 cache = v->ld->cache;
++
++	if (v->link->cache_tag_size != v->ld->cache_tag_size)
++		cache &= ~__cpu_to_le32(AMD_CACHE_READ | AMD_CACHE_WRITE_BACK);
++	if (v->link->cache == cache)
++		return 0;
++	v->link->cache = cache;
++	return 1;
++}
++
+ /*
+  * Record transform @op of volume @vol into LD @t (@size bytes, its own
+  * fields set) the way the AMD driver starts one (rcblob RC_StartTransform;
+@@ -15577,6 +15603,7 @@ static void amd_migrate_update(struct supertype *st,
+ 	}
+ 	/* as it starts: in the packet it is written in */
+ 	v->link->generation = __cpu_to_le64(super->generation);
++	amd_link_cache(v);
+ 	if (v->grow == AMD_GROW_MIRRORS ||
+ 	    (v->grow == AMD_GROW_RESHAPE && amd_ld_raid0(v->ld))) {
+ 		el = amd_ld_elements(v->ld);
+@@ -15650,6 +15677,8 @@ static int amd_apply_subarray(struct amd_super *super,
+ 		if (u->prefer)
+ 			ld[i]->prefer_read_element = __cpu_to_le32(u->prefer - 1);
+ 	}
++	if (ld[1] && super->vol[u->vol].grow)
++		amd_link_cache(&super->vol[u->vol]);
+ 	super->config_dirty = 1;
+ 	return 0;
+ }
+@@ -15996,6 +16025,8 @@ static void amd_end_grow(struct amd_super *super, int vol)
+ 	int i;
+ 
+ 	amd_ld_clear_transform(v->link);
++	/* the volume's cache, which the LD made went without (amd_link_cache) */
++	v->link->cache = v->ld->cache;
+ 	/* a RAID0's elements without the flags of the migration (q8m-e1post) */
+ 	for (i = 0; i < amd_ld_nel(v->link); i++)
+ 		el[i].flags &= ~__cpu_to_le32(AMD_ELEMENT_MATCHED |
+@@ -16579,6 +16610,14 @@ static void amd_sync_transforms(struct amd_super *super)
+ 		struct amd_vol *v = &super->vol[vol];
+ 		__u32 type = __le32_to_cpu(v->ld->transform_type);
+ 
++		/*
++		 * A migration an mdadm before this recorded with the cache
++		 * on: written with all disks here, as a disk that comes later
++		 * would be stale for it (amd_sync_metadata).
++		 */
++		if (v->grow && v->link && amd_all_disks_here(super) &&
++		    amd_link_cache(v))
++			super->config_dirty = 1;
+ 		/* the target of a recorded transform fell behind (amd_target_behind) */
+ 		if (v->mon.tlog_restart &&
+ 		    (!v->link || amd_sync_tlog(super, vol, 0, type) == 0))
+-- 
+2.47.3
+

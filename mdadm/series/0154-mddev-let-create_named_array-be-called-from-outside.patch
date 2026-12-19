@@ -1,7 +1,7 @@
-From a98cd0ff248064b5cb6752c87e35cb5bf1ef1630 Mon Sep 17 00:00:00 2001
+From 60c0ace01c4a609d127ff808f640d2ffb1c89a9e Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 14:13:33 +0500
-Subject: [PATCH 154/167] mddev: let create_named_array() be called from
+Subject: [PATCH 154/178] mddev: let create_named_array() be called from
  outside
 
 An array stopped is freed by md (Linux 6.17: deleted as it stops), and

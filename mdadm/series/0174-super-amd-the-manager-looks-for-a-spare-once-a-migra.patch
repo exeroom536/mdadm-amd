@@ -1,0 +1,69 @@
+From f6e17e754499fb44534cfa72235f6116e348492a Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:18:40 +0500
+Subject: [PATCH 174/178] super-amd: the manager looks for a spare once a
+ migration has ended
+
+While a migration runs the manager takes no spare for the volume
+(amd_activate_spare): only the disks the migration copies onto.  The LD
+it makes may have a member out of service - a new mirror md failed, a
+reshape ended degraded - whose rebuild is due once the end is written.
+Usually a failure has the manager look again in the same pass, but the
+manager checks a new array at once, possibly before the monitor's first
+pass: a RAID0 becoming a RAID10 assembled with all its new mirrors out of
+service ends in that pass with no event after it, and its spare would
+wait for the next mdstat event.  Ask for a check as the end is written.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index cf5aa46e..f159a9ba 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -16702,10 +16702,15 @@ static void amd_sync_transforms(struct amd_super *super)
+ /*
+  * The transform has ended in the config: its log goes.  A migration's
+  * "100 %" packet is written: its log goes from the RAID1's elements,
+- * then the RAIDABLE (amd_end_grow).
++ * then the RAIDABLE (amd_end_grow).  The LD it made may have a member out
++ * of service - a mirror md failed, a reshape ended degraded -: the manager
++ * found no spare for it while the migration ran (amd_activate_spare), it
++ * looks again now.
+  */
+-static void amd_sync_ended_logs(struct amd_super *super)
++static void amd_sync_ended_logs(struct supertype *st)
+ {
++	struct amd_super *super = st->sb;
++	struct active_array *a;
+ 	int vol;
+ 
+ 	for (vol = 0; vol < super->nvol && !super->config_dirty; vol++) {
+@@ -16714,8 +16719,12 @@ static void amd_sync_ended_logs(struct amd_super *super)
+ 		if (v->mon.tlog_dirty == 2 &&
+ 		    amd_tlog_write(super, v, v->grow ? v->link : v->ld, 1, 0, 0) == 0) {
+ 			v->mon.tlog_dirty = 0;
+-			if (v->grow)
++			if (v->grow) {
+ 				amd_end_grow(super, vol);
++				a = amd_vol_array(st, vol);
++				if (a)
++					a->check_degraded = 1;
++			}
+ 		}
+ 		if (v->mon.init_tlog == 2 && amd_tlog_write(super, v, v->ld, 1, 0, 0) == 0)
+ 			v->mon.init_tlog = 0;
+@@ -16923,7 +16932,7 @@ static void amd_sync_metadata(struct supertype *st)
+ 		super->config_dirty = 1;
+ 	}
+ 	amd_flush_config(st);
+-	amd_sync_ended_logs(super);
++	amd_sync_ended_logs(st);
+ 	again = amd_sync_rebuilds(super);
+ 	amd_flush_config(st);
+ 	amd_catch_up(st);
+-- 
+2.47.3
+

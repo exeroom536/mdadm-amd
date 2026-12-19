@@ -1,7 +1,7 @@
-From f3381a135f0f7805157c93da58b9fe6252c21226 Mon Sep 17 00:00:00 2001
+From 549b2edb10329095a350095ba57b0fcb448ca7d5 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 14:19:41 +0500
-Subject: [PATCH 160/167] super-amd: GCD() and amd_devt_disk() where they were
+Subject: [PATCH 160/178] super-amd: GCD() and amd_devt_disk() where they were
  written out
 
 amd_md_stripe() took the least common multiple with its own Euclid,

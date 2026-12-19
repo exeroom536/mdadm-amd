@@ -1,7 +1,7 @@
-From 85f7d971bfef154c9792d9f0f612bfab94234d56 Mon Sep 17 00:00:00 2001
+From 6d05c7bbdeace9c59aafb48e86779d8bcff08473 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 18:09:53 +0500
-Subject: [PATCH 166/167] super-amd: a new mirror out of service is no target
+Subject: [PATCH 166/178] super-amd: a new mirror out of service is no target
  of the migration
 
 A RAID0 becoming a RAID10 whose new mirror fails, or is recorded missing,

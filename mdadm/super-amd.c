@@ -182,8 +182,18 @@
 #define AMD_SPARE_GLOBAL	0x100
 #define AMD_MAX_DEDICATED	4	/* RC_CoreLogicalDevice SpareListSize */
 
+/*
+ * An error that failed no disk: the AMD driver records it on a member it
+ * may not fail, the LD would die (not an I/O error: rcblob
+ * RC_SignalDriveErrorWithLogicalElement @0013b2c0, LicenseToKill
+ * @0012d070), and the LD goes offline.  Its recover (rcadm
+ * --recover-array) drops it, as it drops 0x20 (RC_ValidateLogicalElement
+ * @0012f1e0).
+ */
+#define AMD_ELEMENT_ERROR	0x4000
+
 /* element flags that take a member out of service */
-#define AMD_ELEMENT_UNUSABLE	0x4030
+#define AMD_ELEMENT_UNUSABLE	(AMD_ELEMENT_ERROR | AMD_ELEMENT_OFFLINE)
 
 #define AMD_MAX_PD		64
 #define AMD_MAX_VOL		48
@@ -1208,6 +1218,28 @@ static struct amd_element *amd_other_elements(const struct amd_vol *v)
 }
 
 /*
+ * The element of md slot @n of @v in the other copy of the LD while a
+ * transform runs, or NULL: the same element - or [0][0] of a RAIDABLE's
+ * RAID1, member i of a RAID0 for [i][0] of the RAID10 it becomes, an
+ * element of the LD moving onto more disks for the same one of the LD it
+ * becomes.
+ */
+static struct amd_element *amd_slot_twin(const struct amd_vol *v, int n)
+{
+	struct amd_element *other = amd_other_elements(v);
+
+	if (other)
+		return &other[n];
+	if (v->grow == AMD_GROW_MIRROR)
+		return &amd_link_elements(v)[n];
+	if (v->grow == AMD_GROW_MIRRORS && n % 2 == 0)
+		return &amd_ld_elements(v->ld)[n / 2];
+	if (v->grow == AMD_GROW_RESHAPE && n < amd_ld_nel(v->ld))
+		return &amd_ld_elements(v->ld)[n];
+	return NULL;
+}
+
+/*
  * md slot @slot of @v is one the recorded migration copies onto: the mirror
  * a RAIDABLE grows by, past its one element, or the new mirror [i][1] of
  * each member [i][0] of a RAID0 becoming a RAID10 (q8m-e3amid).
@@ -1216,6 +1248,23 @@ static int amd_grow_target(const struct amd_vol *v, int slot)
 {
 	return (v->grow == AMD_GROW_MIRROR && slot == v->nel) ||
 	       (v->grow == AMD_GROW_MIRRORS && slot % 2 == 1);
+}
+
+/*
+ * @v is a RAID0 becoming a RAID10 with none of its new mirrors in service:
+ * each failed or went missing (amd_mirror_failed, amd_mark_missing), or the
+ * AMD driver left them so.
+ */
+static int amd_mirrors_gone(const struct amd_vol *v)
+{
+	int slot;
+
+	if (v->grow != AMD_GROW_MIRRORS)
+		return 0;
+	for (slot = 1; slot < v->nel; slot += 2)
+		if (amd_element_usable(&v->el[slot]))
+			return 0;
+	return 1;
 }
 
 /*
@@ -1682,27 +1731,52 @@ static int amd_linear_size(struct amd_vol *v)
 }
 
 /*
+ * @size: the size of the members of @v in service - with @held, of every
+ * member it has instead, in service or not (not a mirror a migration adds).
+ * 0 if none, -1 if they differ.
+ */
+static int amd_member_size(const struct amd_vol *v, int held,
+			   unsigned long long *size)
+{
+	int i;
+
+	/* an empty slot (the BIOS writes ID 0, size 0) has no size */
+	*size = 0;
+	for (i = 0; i < v->nel; i++) {
+		unsigned long long s = __le64_to_cpu(v->el[i].user_data.size);
+
+		if (held ? !v->el[i].id.id || amd_grow_target(v, i) :
+			   !amd_slot_usable(v, i))
+			continue;
+		if (*size == 0)
+			*size = s;
+		if (s != *size)
+			return -1;
+	}
+	return 0;
+}
+
+/*
  * The members of striped or mirrored @v are of one size, a multiple of the
  * chunk, and @data_disks of them make up its capacity.  0 with v->blocked
  * set if not.
  */
 static int amd_equal_size(struct amd_vol *v, unsigned long long data_disks)
 {
-	int i;
+	int rv = amd_member_size(v, 0, &v->component_size);
 
-	/* an empty slot (the BIOS writes ID 0, size 0) has no size */
-	v->component_size = 0;
-	for (i = 0; i < v->nel; i++) {
-		unsigned long long size = __le64_to_cpu(v->el[i].user_data.size);
-
-		if (!amd_slot_usable(v, i))
-			continue;
-		if (v->component_size == 0)
-			v->component_size = size;
-		if (size != v->component_size) {
-			v->blocked = "members differ in size";
-			return 0;
-		}
+	/*
+	 * None in service, of a migration: the AMD driver fails one so on
+	 * errors that fail no disk, every element of the LD it makes 0x4000
+	 * (hardware 03.12: Windows 9.3.3.218 with write back on).  md cannot
+	 * run it, but mdadm -A --force takes them back (amd_force_slots):
+	 * the volume has its size by the members it has.
+	 */
+	if (rv == 0 && v->component_size == 0 && v->grow)
+		rv = amd_member_size(v, 1, &v->component_size);
+	if (rv != 0) {
+		v->blocked = "members differ in size";
+		return 0;
 	}
 	if (v->component_size == 0) {
 		v->blocked = amd_no_member;
@@ -4153,7 +4227,10 @@ static __u64 amd_in_service_until(const struct amd_disk *d,
 
 /*
  * Element @i of @v is out of service and its disk is here, its extent
- * nobody else's: --force may put it back (amd_force_slots).
+ * nobody else's: --force may put it back (amd_force_slots).  Not a mirror
+ * a migration adds: it is copied onto, never forced.  While a migration is
+ * recorded, only a disk with the live configuration: one that missed some
+ * may have missed where the migration got to.
  */
 static struct amd_disk *amd_forceable(struct amd_super *super,
 				      const struct amd_vol *v, int i)
@@ -4161,13 +4238,14 @@ static struct amd_disk *amd_forceable(struct amd_super *super,
 	const struct amd_element *el = &v->el[i];
 	struct amd_disk *d;
 
-	if (amd_slot_usable(v, i) || !el->id.id)
+	if (amd_slot_usable(v, i) || amd_grow_target(v, i) || !el->id.id)
 		return NULL;
 	d = amd_find_disk(super, __le64_to_cpu(el->id.id));
 	if (!d || d->fd < 0 || d->removed || (d->major == 0 && d->minor == 0) ||
 	    amd_others_overlap(super, v, d->device_id,
 			       __le64_to_cpu(el->allocated.offset),
-			       __le64_to_cpu(el->allocated.size)))
+			       __le64_to_cpu(el->allocated.size)) ||
+	    (v->link && !amd_disk_current(super, d)))
 		return NULL;
 	return d;
 }
@@ -4198,8 +4276,18 @@ static int amd_force_helps(const struct amd_vol *v, const char *avail, int i)
  * @0012f1e0 drops 0x10, 0x20, 0x4000 and 0x8000 of each.  Here, as md's
  * --force, only as many as it takes, the last to leave first
  * (amd_in_service_until): one that left before the others missed what was
- * written meanwhile.  Not while a transform is recorded: its two LD copies
- * would have to agree.
+ * written meanwhile.
+ * Of a transform, only a migration md runs (v->grow), its two LD copies
+ * made to agree, as RC_Recover does it for an LD with a transform: each copy
+ * OFFLINE validated so.  The AMD driver fails a migration so when errors
+ * that fail no disk leave the LD it makes dead (0x4000, rcblob
+ * RC_SignalDriveErrorWithLogicalElement @0013b2c0): TransformState FAILED,
+ * the transform log where it got to, the data all there (hardware 03.12,
+ * Windows 9.3.3.218 with write back on).  Neither the BIOS nor the driver
+ * takes such members back at boot (the ring: three more packets, the same
+ * LDs); md goes on with the migration from the log once they are back.
+ * Not a rebuild, an initialization or a check: their target is out of
+ * service in the LD on purpose.
  */
 static __u64 amd_force_slots(struct amd_super *super, const struct amd_vol *v)
 {
@@ -4208,7 +4296,7 @@ static __u64 amd_force_slots(struct amd_super *super, const struct amd_vol *v)
 	char *avail;
 	int i, best;
 
-	if (v->blocked || v->link || v->single || v->grow || v->nel > 64)
+	if (v->blocked || (v->link && !v->grow) || v->single || v->nel > 64)
 		return 0;
 	avail = xcalloc(max(v->nel, v->raid_disks), 1);
 	for (i = 0; i < v->nel; i++) {
@@ -4241,15 +4329,52 @@ static __u64 amd_force_slots(struct amd_super *super, const struct amd_vol *v)
 		avail[best] = 1;
 		slots |= 1ULL << best;
 	}
+	/*
+	 * Of a migration, also every other member the AMD driver took out as
+	 * the LD died (0x4000 alone, at the same time as those): md would
+	 * reshape without it, and rebuild it after.  Not one recorded failed
+	 * or missing: its disk may have been kept current (amd_catch_up), its
+	 * data not.
+	 */
+	for (i = 0; slots && v->link && i < v->nel; i++)
+		if (!avail[i] && (__le32_to_cpu(v->el[i].flags) &
+				  (AMD_ELEMENT_UNUSABLE | AMD_ELEMENT_FAIL_COMMITTED)) ==
+				 AMD_ELEMENT_ERROR &&
+		    amd_forceable(super, v, i))
+			slots |= 1ULL << i;
 	free(avail);
 	return slots;
 }
 
+/* The AMD driver gave up migration @v midway (see amd_force_slots). */
+static int amd_migration_failed(const struct amd_vol *v)
+{
+	return v->grow &&
+	       (__le32_to_cpu(v->ld->transform_state) == AMD_TRANSFORM_FAILED ||
+		__le32_to_cpu(v->link->transform_state) == AMD_TRANSFORM_FAILED);
+}
+
+/* @el back in service as RC_Recover takes it: no failure flags, Handle its PD's */
+static void amd_element_back(struct amd_super *super, struct amd_element *el)
+{
+	int p = amd_pd_index(super, __le64_to_cpu(el->id.id));
+
+	el->flags &= ~__cpu_to_le32(AMD_ELEMENT_UNUSABLE |
+				    AMD_ELEMENT_FAIL_COMMITTED);
+	if (p >= 0)
+		el->id.handle = super->pd[p]->id.handle;
+}
+
 /*
  * Elements @slots of @v back in service as RC_Recover does it (see
- * amd_force_slots): their failure flags cleared, Handle their PD's, the LD
- * NORMAL or CRITICAL as the members make it.  Their disks get the
- * configurations from now on (rejoin): one that left with the volume is
+ * amd_force_slots), in both copies of the LD while a migration runs, which
+ * get the State the members make, NORMAL or CRITICAL.  A migration the AMD
+ * driver failed is recorded as mdadm records its own (amd_record_transform,
+ * TransformState 0), as Windows 9.3.3.218 goes on with it (hardware 03.12);
+ * the AMD driver goes on with one still FAILED too (RC_FlushTaskDiskLog
+ * restarts the transform of every LD not dead, RC_TransformCheck lets
+ * FAILED restart), but no AMD software was seen doing it.  Their disks get
+ * the configurations from now on (rejoin): one that left with the volume is
  * behind, and would be kept out of the writes (amd_disk_guarded).
  */
 static void amd_recover_slots(struct amd_super *super, struct amd_vol *v,
@@ -4259,16 +4384,13 @@ static void amd_recover_slots(struct amd_super *super, struct amd_vol *v,
 	int i;
 
 	for (i = 0; i < v->nel; i++) {
-		struct amd_element *el = &v->el[i];
-		__u64 id = __le64_to_cpu(el->id.id);
-		struct amd_disk *d = amd_find_disk(super, id);
-		int p = amd_pd_index(super, id);
+		struct amd_element *el = &v->el[i], *twin = amd_slot_twin(v, i);
+		struct amd_disk *d = amd_find_disk(super, __le64_to_cpu(el->id.id));
 
 		if (slots & (1ULL << i)) {
-			el->flags &= ~__cpu_to_le32(AMD_ELEMENT_UNUSABLE |
-						    AMD_ELEMENT_FAIL_COMMITTED);
-			if (p >= 0)
-				el->id.handle = super->pd[p]->id.handle;
+			amd_element_back(super, el);
+			if (twin)
+				amd_element_back(super, twin);
 			if (d) {
 				d->rejoin = 1;
 				d->md_failed = 0;
@@ -4276,10 +4398,19 @@ static void amd_recover_slots(struct amd_super *super, struct amd_vol *v,
 				d->write_failed = 0;
 			}
 		}
-		if (!amd_slot_usable(v, i) || !d || d->fd < 0)
+		/* a mirror a migration adds is not in service until it ends */
+		if ((!amd_slot_usable(v, i) &&
+		     (!amd_grow_target(v, i) || !amd_element_usable(el))) ||
+		    !d || d->fd < 0)
 			state = AMD_LD_STATE_CRITICAL;
 	}
 	v->ld->state = __cpu_to_le32(state);
+	if (v->link)
+		v->link->state = v->ld->state;
+	if (amd_migration_failed(v)) {
+		v->ld->transform_state = 0;
+		v->link->transform_state = 0;
+	}
 	super->config_dirty = 1;
 	amd_reparse(super);
 }
@@ -6838,6 +6969,17 @@ static struct mdinfo *container_content_amd(struct supertype *st,
 			 st->container_devnm, vol);
 		if (v->blocked)
 			continue;
+		/*
+		 * md says only that it has too few members to start a
+		 * migration that has its members out of service, the disks
+		 * here: say what takes them back.  Not where mdadm asks for
+		 * the volume alone (--force, mdmon, Grow).
+		 */
+		if (!subarray && v->grow && amd_force_slots(super, v))
+			pr_err("subarray-%d: %s out of service: mdadm -A --force of it (stopped first if set up inactive) puts them back in service, and md goes on with the migration from the transform log\n",
+			       vol, amd_migration_failed(v) ?
+			       "the AMD driver gave up its migration midway, its members" :
+			       "midway through its migration, members of it are recorded");
 		amd_resync_start(super, v, this);
 		if (amd_mdbm_present(super, v))
 			this->consistency_policy = CONSISTENCY_POLICY_BITMAP;
@@ -7049,11 +7191,13 @@ static void amd_print_volume(struct amd_super *super, int vol)
 	if (amd_vol_hidden(v))
 		printf("              Hidden : yes - not started (AMD gives the OS no disk of it)\n");
 	if (ld->transform_type || ld->last_operation)
-		printf("           Transform : 0x%x, last 0x%x, state 0x%x, %u%%\n",
+		/* TransformPercentDone counts thousandths of a per cent */
+		printf("           Transform : 0x%x, last 0x%x, state 0x%x, %u.%03u%%\n",
 		       __le32_to_cpu(ld->transform_type),
 		       __le32_to_cpu(ld->last_operation),
 		       __le32_to_cpu(ld->transform_state),
-		       __le32_to_cpu(ld->transform_percent));
+		       __le32_to_cpu(ld->transform_percent) / 1000,
+		       __le32_to_cpu(ld->transform_percent) % 1000);
 	if (amd_bitmap_read(super, v, NULL) == 0 && amd_shadow_dirty(super, v, &from))
 		printf("        mdmon bitmap : dirty from bit %u, the AMD bitmap cleared since: resync at assembly\n",
 		       from);
@@ -11913,27 +12057,13 @@ static int amd_set_array_state(struct active_array *a, int consistent)
 static int amd_fail_element(struct amd_super *super, struct amd_vol *v, int n,
 			    __u32 mark)
 {
-	struct amd_element *el = &v->el[n], *other = amd_other_elements(v);
+	struct amd_element *el = &v->el[n];
 	__u32 flags = __le32_to_cpu(el->flags);
 
 	if (flags & AMD_ELEMENT_FAILED)
 		return 0;
 	el->flags = __cpu_to_le32(flags | mark);
-	/*
-	 * The same element in the other copy - or [0][0] of a RAIDABLE's
-	 * RAID1, member i of a RAID0 for [i][0] of the RAID10 it becomes, an
-	 * element of the LD moving onto more disks for the same one of the
-	 * LD it becomes.
-	 */
-	el = NULL;
-	if (other)
-		el = &other[n];
-	else if (v->grow == AMD_GROW_MIRROR)
-		el = &amd_link_elements(v)[n];
-	else if (v->grow == AMD_GROW_MIRRORS && n % 2 == 0)
-		el = &amd_ld_elements(v->ld)[n / 2];
-	else if (v->grow == AMD_GROW_RESHAPE && n < amd_ld_nel(v->ld))
-		el = &amd_ld_elements(v->ld)[n];
+	el = amd_slot_twin(v, n);
 	if (el)
 		el->flags |= __cpu_to_le32(mark);
 	if (v->link)
@@ -12130,20 +12260,48 @@ static void amd_replace_step(struct active_array *a, struct amd_vol *v)
 }
 
 /*
+ * Has the copy onto @dev reached its end - read now?  md_do_sync() sets the
+ * recovery offset of the device it recovers to MaxSector ("none") as it
+ * ends uninterrupted (md_finish_sync() in 7.x), and md makes the device a
+ * member as it reaps the copy (raid1/raid10/raid5 *_spare_active: not
+ * Faulty, recovery offset MaxSector) - whatever fails in between.
+ */
+static bool amd_dev_recovered_now(const struct mdinfo *dev)
+{
+	char buf[SYSFS_MAX_BUF_SIZE];
+
+	if (amd_dev_insync_now(dev))
+		return true;
+	return is_fd_valid(dev->recovery_fd) &&
+	       sysfs_fd_get_str(dev->recovery_fd, buf, sizeof(buf)) > 0 &&
+	       str_is_none(buf);
+}
+
+/*
  * Member @m of @v failed while md replaces member n (mdadm --replace).  md
  * goes on with n's disk, in sync all along, but the packet has it offline
  * (amd_spare_update): with @m out too, a volume that cannot do without n
  * would be recorded offline - to the AMD driver, the BIOS and the next
  * assembly alike - its data whole.  The replacement goes instead, as when
  * md fails its spare (amd_replace_step), and md is to drop the spare: else
- * it would end the replacement and fail the member the packet has.
- * md is frozen first: it restarts the copy as @m fails, and the copy of
- * raid1, raid10 and raid5 does not wait for @m to be unblocked, so the
- * spare may be in sync by now - the slot's member then, and md_error() on
- * it would fail the volume (MD_BROKEN: writes fail).  Such an end is
- * recorded instead.  md completes no write until the monitor unblocks @m,
- * after the packet is written; it unfreezes md then too.  The spare's disk
- * is not failed: md may rebuild @m onto it.
+ * it would end the replacement and fail the member the packet has.  A copy
+ * at its end is recorded as ended instead: md makes that spare the slot's
+ * member whatever comes, and md_error() on it would fail the volume
+ * (MD_BROKEN: writes fail).  The spare's disk is not failed: md may
+ * rebuild @m onto it.  md completes no write without @m until the packet
+ * is written (MD_SB_CHANGE_PENDING, @m blocked): a power loss before it
+ * finds the previous packet true.
+ * md is not frozen for the look at the spare: a freeze waits for the copy
+ * to stop (action_store -> stop_sync_thread), and the copy may be waiting
+ * for this very packet - raid5 handles no stripe while @m's failure is
+ * unrecorded (raid5d, handle_stripe: MD_SB_CHANGE_PENDING), raid10's copy
+ * waits for the writes that failed on @m, parked till then (raise_barrier;
+ * raid10d) - mdmon and md would wait for each other for good (q33base,
+ * q33repl: 6.12 and 7.3).  Such a copy does not move either: what is read
+ * holds.  The copy of raid1, and of raid10 without failed writes, runs on
+ * and may end between the look and the write: md refuses to fail the
+ * spare then - the slot's last copy, MD_BROKEN set all the same until md
+ * is restarted - and the end is recorded.
  */
 static void amd_replace_lost(struct active_array *a, struct amd_vol *v,
 			     int m)
@@ -12155,21 +12313,22 @@ static void amd_replace_lost(struct active_array *a, struct amd_vol *v,
 
 	if (amd_volume_state(super, v) != AMD_LD_STATE_OFFLINE)
 		return;
-	if (sysfs_set_str(&a->info, NULL, "sync_action", "frozen") != 0) {
-		amd_kmsg("subarray-%d: member %d failed while member %d is replaced, and md cannot be frozen: the volume recorded offline",
-			 vol, m, n);
-		return;
-	}
-	a->next_action = idle;
 	spare = amd_disk_dev(super, a, id);
-	if (spare && amd_dev_insync_now(spare)) {
+	if (spare && amd_dev_recovered_now(spare)) {
 		v->mon.rebuild_done = 1;	/* recorded by amd_sync_metadata */
 		return;
 	}
 	if (spare && sysfs_set_memb_state_fd(spare->state_fd, MEMB_STATE_FAULTY,
-					     NULL) != MDADM_STATUS_SUCCESS)
+					     NULL) != MDADM_STATUS_SUCCESS) {
+		if (amd_dev_insync_now(spare)) {
+			amd_kmsg("subarray-%d: member %d failed as md ended replacing member %d: the end recorded",
+				 vol, m, n);
+			v->mon.rebuild_done = 1;	/* amd_sync_metadata */
+			return;
+		}
 		amd_kmsg("subarray-%d: md did not drop disk %016llx replacing member %d",
 			 vol, (unsigned long long)id, n);
+	}
 	amd_kmsg("subarray-%d: member %d failed while member %d is replaced: the replacement dropped, member %d in service again",
 		 vol, m, n, n);
 	amd_replace_drop(a, v);
@@ -12947,6 +13106,7 @@ static void amd_force_volume(struct supertype *st, char *subarray)
 	for (i = 0; i < v->nel; i++) {
 		struct amd_disk *d = amd_find_disk(super,
 				__le64_to_cpu(v->el[i].id.id));
+		__u32 flags = __le32_to_cpu(v->el[i].flags);
 		char *name;
 
 		if (!(u.slots & (1ULL << i)) || !d)
@@ -12954,9 +13114,12 @@ static void amd_force_volume(struct supertype *st, char *subarray)
 		name = map_dev(d->major, d->minor, 0);
 		pr_err("subarray-%d: member %d (%s), recorded %s, back in service (--force)\n",
 		       vol, i, name ? name : "its disk",
-		       __le32_to_cpu(v->el[i].flags) & AMD_ELEMENT_FAILED ?
-		       "failed" : "missing");
+		       flags & AMD_ELEMENT_FAILED ? "failed" :
+		       flags & AMD_ELEMENT_MISSING ? "missing" : "out of service");
 	}
+	if (amd_migration_failed(v))
+		pr_err("subarray-%d: the migration the AMD driver gave up is recorded as mdadm records its own: md goes on with it from the transform log\n",
+		       vol);
 	u.type = AMD_UPDATE_RECOVER;
 	u.vol = vol;
 	u.id = __le64_to_cpu(v->ld->id.id);
@@ -13109,6 +13272,32 @@ static void amd_grow_fields(const struct amd_super *super, struct amd_ld *t,
 	t->state = __cpu_to_le32(AMD_LD_STATE_NORMAL);
 	t->attribute |= __cpu_to_le32(AMD_ATTR_BITMAP);
 	t->generation = __cpu_to_le64(super->generation);
+}
+
+/*
+ * The AMD driver's cache in the LD a migration of volume @v makes: the
+ * volume's - none while the chunk changes.  The AMD software never changes
+ * it (RC_CreateTransformRaidArray copies the CacheTagSize), and the AMD
+ * driver's cache does not cope with two: it sizes a cache tag of the moved
+ * part by the LD made, its dirty and valid buffers by the volume's (rcblob
+ * RC_GetCacheLock against RC_IsTagDirty, RC_CacheFlushNextRegionStart).
+ * With write back the Windows driver 9.3.3.218 hung the first write there
+ * and failed the migration, with read-ahead it hung reads; rcraid
+ * 9.3.3-00302 failed them (notes/agent-q33wb.md).  The volume's own LD
+ * keeps the setting: the LD made gets it back as the migration ends
+ * (amd_end_grow; the AMD driver ends one with the LD made as it is).
+ * 1 if changed.
+ */
+static int amd_link_cache(struct amd_vol *v)
+{
+	__le32 cache = v->ld->cache;
+
+	if (v->link->cache_tag_size != v->ld->cache_tag_size)
+		cache &= ~__cpu_to_le32(AMD_CACHE_READ | AMD_CACHE_WRITE_BACK);
+	if (v->link->cache == cache)
+		return 0;
+	v->link->cache = cache;
+	return 1;
 }
 
 /*
@@ -15462,6 +15651,7 @@ static void amd_migrate_update(struct supertype *st,
 	}
 	/* as it starts: in the packet it is written in */
 	v->link->generation = __cpu_to_le64(super->generation);
+	amd_link_cache(v);
 	if (v->grow == AMD_GROW_MIRRORS ||
 	    (v->grow == AMD_GROW_RESHAPE && amd_ld_raid0(v->ld))) {
 		el = amd_ld_elements(v->ld);
@@ -15535,6 +15725,8 @@ static int amd_apply_subarray(struct amd_super *super,
 		if (u->prefer)
 			ld[i]->prefer_read_element = __cpu_to_le32(u->prefer - 1);
 	}
+	if (ld[1] && super->vol[u->vol].grow)
+		amd_link_cache(&super->vol[u->vol]);
 	super->config_dirty = 1;
 	return 0;
 }
@@ -15871,6 +16063,32 @@ static void amd_grow_done(struct amd_super *super, int vol)
 }
 
 /*
+ * md runs RAID0 -> RAID10 @vol with none of its new mirrors in service
+ * (amd_mirrors_gone): it has nothing to recover, and the migration would
+ * be pending for good.  The AMD driver goes on with a transform until an
+ * LD of it is dead (rcblob RC_CheckTransformStatus @0018ec70; a RAID10 is
+ * dead with both elements of a pair out, IsArrayDead @0012cdb0), copying
+ * onto the elements in service - the members [i][0], their data where
+ * they were - and ends it with the RAID10 critical
+ * (RC_TransformUpdateDriver).  That end is recorded at once; the mirrors
+ * are rebuilt then as any member out of service is, onto a spare or in
+ * place (amd_find_spare).
+ */
+static void amd_end_mirrorless(struct amd_super *super, int vol)
+{
+	struct amd_vol *v = &super->vol[vol];
+
+	if (!amd_transform_copied(v))
+		amd_kmsg("subarray-%d: none of its new mirrors in service: the migration to RAID10 ends, the RAID10 critical",
+			 vol);
+	/* the one md recovered last stood for them all (amd_mirror_failed) */
+	v->mon.rebuilding = 0;
+	v->mon.rebuild_done = 0;
+	v->mon.rebuild_recorded = 0;
+	amd_grow_done(super, vol);
+}
+
+/*
  * The final packet of a migration (rcraid 9.3.3), its log cleared: the LD
  * it made alone, its generation as it was made, State as its members are.
  */
@@ -15881,6 +16099,8 @@ static void amd_end_grow(struct amd_super *super, int vol)
 	int i;
 
 	amd_ld_clear_transform(v->link);
+	/* the volume's cache, which the LD made went without (amd_link_cache) */
+	v->link->cache = v->ld->cache;
 	/* a RAID0's elements without the flags of the migration (q8m-e1post) */
 	for (i = 0; i < amd_ld_nel(v->link); i++)
 		el[i].flags &= ~__cpu_to_le32(AMD_ELEMENT_MATCHED |
@@ -16245,13 +16465,16 @@ static int amd_md_holds(struct supertype *st, const struct amd_disk *d)
  * configuration that md runs in sync (amd_md_holds).  Only while the packet
  * in memory is the one committed; else the next configuration written
  * reaches the disk (amd_write_config) - one md runs, here once that is
- * written.
+ * written.  A disk up to date may be the spare a degraded volume waits for
+ * (amd_spare_disk): the manager looks again, as at the end of a migration
+ * (amd_sync_ended_logs).
  */
 static void amd_catch_up(struct supertype *st)
 {
 	struct amd_super *super = st->sb;
 	struct amd_packet_header *h = super->packet;
 	unsigned int nsec = (super->packet_len + AMD_SECTOR - 1) / AMD_SECTOR;
+	struct active_array *a;
 	struct amd_disk *d;
 
 	if (!h || !super->iobuf || super->config_dirty)
@@ -16264,10 +16487,14 @@ static void amd_catch_up(struct supertype *st)
 		if (amd_checksum((char *)h + 0x0c, super->packet_len - 0x0c) !=
 		    __le64_to_cpu(h->checksum))
 			return;
-		if (amd_put_packet(d, h, nsec) == 0 &&
-		    amd_put_commit(super, d, super->generation) == 0)
-			amd_kmsg("disk %d:%d missed configurations: it has the live one again",
-				 d->major, d->minor);
+		if (amd_put_packet(d, h, nsec) != 0 ||
+		    amd_put_commit(super, d, super->generation) != 0)
+			continue;
+		amd_kmsg("disk %d:%d missed configurations: it has the live one again",
+			 d->major, d->minor);
+		for (a = st->arrays; a; a = a->next)
+			if (a->container && !a->to_remove)
+				a->check_degraded = 1;
 	}
 }
 
@@ -16464,10 +16691,22 @@ static void amd_sync_transforms(struct amd_super *super)
 		struct amd_vol *v = &super->vol[vol];
 		__u32 type = __le32_to_cpu(v->ld->transform_type);
 
+		/*
+		 * A migration an mdadm before this recorded with the cache
+		 * on: written with all disks here, as a disk that comes later
+		 * would be stale for it (amd_sync_metadata).
+		 */
+		if (v->grow && v->link && amd_all_disks_here(super) &&
+		    amd_link_cache(v))
+			super->config_dirty = 1;
 		/* the target of a recorded transform fell behind (amd_target_behind) */
 		if (v->mon.tlog_restart &&
 		    (!v->link || amd_sync_tlog(super, vol, 0, type) == 0))
 			v->mon.tlog_restart = 0;
+		/* md runs it, missing mirrors recorded (amd_mark_missing) */
+		if (v->mon.members_checked && amd_mirrors_gone(v) &&
+		    amd_all_disks_here(super))
+			amd_end_mirrorless(super, vol);
 		/* rebuild or migration progress (RESTORE_SEGMENTS, NORMAL) */
 		if (v->mon.rebuilding && v->mon.rebuild_recorded == 1 && v->mon.tlog_dirty == 1 &&
 		    !v->mon.rebuild_done &&
@@ -16501,10 +16740,15 @@ static void amd_sync_transforms(struct amd_super *super)
 /*
  * The transform has ended in the config: its log goes.  A migration's
  * "100 %" packet is written: its log goes from the RAID1's elements,
- * then the RAIDABLE (amd_end_grow).
+ * then the RAIDABLE (amd_end_grow).  The LD it made may have a member out
+ * of service - a mirror md failed, a reshape ended degraded -: the manager
+ * found no spare for it while the migration ran (amd_activate_spare), it
+ * looks again now.
  */
-static void amd_sync_ended_logs(struct amd_super *super)
+static void amd_sync_ended_logs(struct supertype *st)
 {
+	struct amd_super *super = st->sb;
+	struct active_array *a;
 	int vol;
 
 	for (vol = 0; vol < super->nvol && !super->config_dirty; vol++) {
@@ -16513,8 +16757,12 @@ static void amd_sync_ended_logs(struct amd_super *super)
 		if (v->mon.tlog_dirty == 2 &&
 		    amd_tlog_write(super, v, v->grow ? v->link : v->ld, 1, 0, 0) == 0) {
 			v->mon.tlog_dirty = 0;
-			if (v->grow)
+			if (v->grow) {
 				amd_end_grow(super, vol);
+				a = amd_vol_array(st, vol);
+				if (a)
+					a->check_degraded = 1;
+			}
 		}
 		if (v->mon.init_tlog == 2 && amd_tlog_write(super, v, v->ld, 1, 0, 0) == 0)
 			v->mon.init_tlog = 0;
@@ -16722,7 +16970,7 @@ static void amd_sync_metadata(struct supertype *st)
 		super->config_dirty = 1;
 	}
 	amd_flush_config(st);
-	amd_sync_ended_logs(super);
+	amd_sync_ended_logs(st);
 	again = amd_sync_rebuilds(super);
 	amd_flush_config(st);
 	amd_catch_up(st);

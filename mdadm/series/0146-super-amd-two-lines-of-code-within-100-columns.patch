@@ -1,7 +1,7 @@
-From 9060ad18a6a2843bf3d5ecdf49ea7d5b2f6919dc Mon Sep 17 00:00:00 2001
+From 840990011fb1fb9c10b3ca19075893dc8783cb00 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 13:55:46 +0500
-Subject: [PATCH 146/167] super-amd: two lines of code within 100 columns
+Subject: [PATCH 146/178] super-amd: two lines of code within 100 columns
 
 The two lines of code over 100 columns (--add of a non-RAID disk,
 the kernel message of a rebuild recorded): the reason --add refuses

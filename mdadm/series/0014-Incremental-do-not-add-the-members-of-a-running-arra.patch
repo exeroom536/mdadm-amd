@@ -1,7 +1,7 @@
-From 4c826207ee0df772d62048098b854849e46daf89 Mon Sep 17 00:00:00 2001
+From ca775eff57643adfd92c95cbb416518d306d11bd Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:12 +0500
-Subject: [PATCH 014/167] Incremental: do not add the members of a running
+Subject: [PATCH 014/178] Incremental: do not add the members of a running
  array again
 
 Incremental_container() is run again for each disk that joins a container.
@@ -26,10 +26,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  2 files changed, 25 insertions(+)
 
 diff --git a/Assemble.c b/Assemble.c
-index 9ee95f17..a4ae2707 100644
+index 11939241..f6c1d10a 100644
 --- a/Assemble.c
 +++ b/Assemble.c
-@@ -2071,6 +2071,18 @@ int assemble_container_content(struct supertype *st, int mdfd,
+@@ -2064,6 +2064,18 @@ int assemble_container_content(struct supertype *st, int mdfd,
  	for (dev = content->devs; dev; dev = dev->next) {
  		if (dev->disk.raid_disk >= 0)
  			avail[dev->disk.raid_disk] = 1;
@@ -49,10 +49,10 @@ index 9ee95f17..a4ae2707 100644
  			if (dev->disk.raid_disk >= old_raid_disks &&
  			    content->reshape_active)
 diff --git a/Incremental.c b/Incremental.c
-index e89760f6..e07df34a 100644
+index 78beb23c..0b2384cc 100644
 --- a/Incremental.c
 +++ b/Incremental.c
-@@ -1643,6 +1643,19 @@ static int Incremental_container(struct supertype *st, char *devname,
+@@ -1639,6 +1639,19 @@ static int Incremental_container(struct supertype *st, char *devname,
  			close_fd(&mdfd);
  			continue;
  		}

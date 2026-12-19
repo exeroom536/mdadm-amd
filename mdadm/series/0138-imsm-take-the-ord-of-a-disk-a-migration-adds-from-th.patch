@@ -1,7 +1,7 @@
-From b5feee460a042f29874f3d34f960cc42f0ecb09a Mon Sep 17 00:00:00 2001
+From e1677139a3f3314e57f81ed4e83891bcedcf570e Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 12:34:51 +0500
-Subject: [PATCH 138/167] imsm: take the ord of a disk a migration adds from
+Subject: [PATCH 138/178] imsm: take the ord of a disk a migration adds from
  the new map
 
 While a volume migrates, MAP_X is its old map (map[1], the last one of
@@ -25,7 +25,7 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  1 file changed, 4 insertions(+)
 
 diff --git a/super-intel.c b/super-intel.c
-index 7f94688c..71b9f018 100644
+index 3788f537..be49bae7 100644
 --- a/super-intel.c
 +++ b/super-intel.c
 @@ -1282,6 +1282,10 @@ static __u32 get_imsm_ord_tbl_ent(struct imsm_dev *dev,

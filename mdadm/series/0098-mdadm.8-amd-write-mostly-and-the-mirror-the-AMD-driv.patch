@@ -1,7 +1,7 @@
-From 5da8883ebcb2af387ef48d27aa0ac46360b3a1cb Mon Sep 17 00:00:00 2001
+From 6f21ebbbcb48c0bdc871f0c6ed76408772e037b2 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 07:20:30 +0500
-Subject: [PATCH 098/167] mdadm.8: amd - write-mostly and the mirror the AMD
+Subject: [PATCH 098/178] mdadm.8: amd - write-mostly and the mirror the AMD
  drivers read from
 
 --write-mostly at --create is recorded for AMD as the preferred mirror;
@@ -11,13 +11,13 @@ that md raid10 does not avoid write-mostly members.
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- mdadm.8.in | 37 +++++++++++++++++++++++++++++++++++--
+ man/mdadm.8.in | 37 +++++++++++++++++++++++++++++++++++--
  1 file changed, 35 insertions(+), 2 deletions(-)
 
-diff --git a/mdadm.8.in b/mdadm.8.in
-index a4c2b5cd..b5a5d382 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index 4377f658..64610b1f 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
 @@ -938,6 +938,17 @@ command will be flagged as 'write\-mostly'.  This is valid for RAID1
  only and means that the 'md' driver will avoid reading from these
  devices if at all possible.  This can be useful if mirroring over a
@@ -36,7 +36,7 @@ index a4c2b5cd..b5a5d382 100644
  
  .TP
  .BR \-\-write\-behind=
-@@ -2478,9 +2489,12 @@ option. The supported options are
+@@ -2489,9 +2500,12 @@ option. The supported options are
  .BR no\-write\-back ,
  .BR hidden ,
  .BR no\-hidden ,
@@ -51,7 +51,7 @@ index a4c2b5cd..b5a5d382 100644
  
  The
  .B name
-@@ -2539,6 +2553,25 @@ script runs on a schedule (its systemd timer
+@@ -2550,6 +2564,25 @@ script runs on a schedule (its systemd timer
  .BR mdcheck_start.timer ).
  Supported only for AMD subarrays, also while the array is running.
  

@@ -1,6 +1,6 @@
 # Test suite
 
-Functional tests of mdadm's AMD RAIDXpert2 support (`--metadata=amd`, `super-amd.c`): 1189 checks in 117
+Functional tests of mdadm's AMD RAIDXpert2 support (`--metadata=amd`, `super-amd.c`): 1209 checks in 118
 stages, on images of real AMD RAID disks, of disks made by the board's own RAID firmware in emulation, and of
 disks this mdadm makes. Everything runs on loop devices of sparse files (plus LIO SCSI disks backed by files for
 the udev stages); no real disk is touched unless you provide the optional AMD controller disks below.
@@ -39,7 +39,7 @@ Build mdadm from upstream with the patch (as in [docs/install.md](../docs/instal
 
 ```sh
 git clone https://github.com/md-raid-utilities/mdadm.git && cd mdadm
-git checkout 2a52d0ba
+git checkout 58489627
 git apply ../mdadm-amd/mdadm/mdadm-amd.patch
 make -j4 mdadm mdmon
 ```

@@ -15,8 +15,8 @@ keeps the metadata where the BIOS and Windows expect it.
 > **Experimental.** mdadm-amd writes RAID metadata, and a bug can cost you an array. Back up first, try it on spare
 > disks first, and never load `rcraid` on the same disks at the same time. It has been tested on one AMD board.
 >
-> **1.6.5: update to 1.6.6.** After rare failures during a migration or a replacement, 1.6.5 can read old data or
-> mark a working volume failed ([CHANGELOG](CHANGELOG.md)).
+> **1.6.6: update to 1.6.7.** If a member fails while another is being replaced (`--replace`), 1.6.6 `mdmon` can
+> hang, and every write to the volume with it ([CHANGELOG](CHANGELOG.md)). 1.6.5 and earlier: update too.
 
 ## Features
 
@@ -83,8 +83,8 @@ More — spares, RAIDABLE, the md bitmap, failed disks, booting — in [docs/usa
 
 - One AMD board tested so far; NVMe arrays only in emulation. See [docs/testing.md](docs/testing.md).
 - Migrations tried on real hardware, with the BIOS menu and Windows: growing a RAID1, a RAID10 or a RAID5 in place,
-  RAID0 → RAID10, more disks for a RAID0 or a RAID5, a RAID1 of two into a RAID5, the stripe size of a RAID5 and
-  of a RAID10. RAIDABLE → RAID0, RAID10 → RAID0, the stripe size of a RAID0, a Volume grown with `--add` and
+  RAID0 → RAID10, more disks for a RAID0 or a RAID5, a RAID1 of two into a RAID5, the stripe size of a RAID0, a
+  RAID5 and a RAID10. RAIDABLE → RAID0, RAID10 → RAID0, a Volume grown with `--add` and
   `--replace` only in emulation (the BIOS menu, AMD's Linux driver) and, but for the Volume, with Windows in a VM.
 - Kernels before 7.3 (6.1, 6.6, 6.12 and 6.18 LTS, 7.2.y) can put the first chunk of a write in the wrong place if
   it comes as a RAID10 reshape starts (`--grow --chunk` or more disks, any metadata); 1.6.5 holds writes off for that moment,
@@ -95,7 +95,7 @@ More — spares, RAIDABLE, the md bitmap, failed disks, booting — in [docs/usa
 - No 4Kn disks (AMD has no format for them), no `missing` disks at create, one AMD disk set per system.
 - `--create` stays within what the BIOS menu allows (8 disks per volume, 12 arrays); `--force` goes past it.
 - The md bitmap on kernels 6.18 and later needs an md fix from `kernel/`. The optional `md-bitmap-ext-dkms` package
-  carries it for Linux 6.18.57–6.18.66 and 7.3.0–7.3.7; without it volumes run without the md bitmap
+  carries it for Linux 6.18.57–6.18.68 and 7.3.0–7.3.9; without it volumes run without the md bitmap
   ([details](docs/install.md#the-md-bitmap)).
 
 ## Documentation
@@ -106,7 +106,7 @@ More — spares, RAIDABLE, the md bitmap, failed disks, booting — in [docs/usa
 | [Usage](docs/usage.md) | creating and managing arrays, spares, failures, compatibility with the BIOS and Windows |
 | [Testing](docs/testing.md) | what was tested where, what was not, what is not supported |
 | [Development](docs/development.md) | repository layout, the patch series, the kernel and util-linux patches |
-| [Tests](tests/README.md) | the test suite (1189 checks on loop devices) and how to run it |
+| [Tests](tests/README.md) | the test suite (1209 checks on loop devices) and how to run it |
 | [Format](docs/format.md) | the on-disk format, with a source for each statement (in Russian) |
 | [Firmware bugs](docs/firmware-bugs.md) | known problems of the AMD RAID firmware |
 | [AMD drivers](docs/amd-drivers.md) | how AMD's drivers, firmware and menu behave differently from md, and what mdadm does about it |

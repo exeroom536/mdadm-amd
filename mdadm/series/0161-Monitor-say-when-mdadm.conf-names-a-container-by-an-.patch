@@ -1,7 +1,7 @@
-From 2dab30b84b870aec6e173defaf25ef6c02300224 Mon Sep 17 00:00:00 2001
+From 0297760d312fb47de670104dce696d26e1f26c04 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 13:57:49 +0500
-Subject: [PATCH 161/167] Monitor: say when mdadm.conf names a container by an
+Subject: [PATCH 161/178] Monitor: say when mdadm.conf names a container by an
  old UUID
 
 The UUID of an AMD container comes from its lowest DeviceID and moves
@@ -29,17 +29,17 @@ followed a container.
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- config.c    |  9 ++++++---
- mdadm.8.in  | 12 ++++++++++++
- mdadm.h     |  2 +-
- mdmonitor.c | 30 ++++++++++++++++++++++++++++++
+ config.c       |  9 ++++++---
+ man/mdadm.8.in | 12 ++++++++++++
+ mdadm.h        |  2 +-
+ mdmonitor.c    | 30 ++++++++++++++++++++++++++++++
  4 files changed, 49 insertions(+), 4 deletions(-)
 
 diff --git a/config.c b/config.c
-index 6aed7e6b..7a16dc9e 100644
+index 91cab628..615a9c08 100644
 --- a/config.c
 +++ b/config.c
-@@ -1367,8 +1367,10 @@ static char *uuid_text(int uuid[4], char *buf)
+@@ -1503,8 +1503,10 @@ static char *uuid_text(int uuid[4], char *buf)
   * there are) would not assemble it at boot, nor mdadm -I with AUTO -all,
   * and mdadm -I would give it and its members other names.  mdadm.conf
   * itself is for the user to update.
@@ -51,7 +51,7 @@ index 6aed7e6b..7a16dc9e 100644
  {
  	struct mddev_ident *list = conf_get_ident(NULL), *m, *c = NULL;
  	struct mdinfo *content = NULL;
-@@ -1378,7 +1380,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
+@@ -1514,7 +1516,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
  	bool own = false, asked = false;
  
  	if (!is_container(info->array.level) || !st->ss->container_content)
@@ -60,7 +60,7 @@ index 6aed7e6b..7a16dc9e 100644
  	copy_uuid(new, info->uuid, st->ss->swapuuid);	/* as parse_uuid() */
  	for (m = list; m; m = m->next)
  		own |= m->uuid_set && same_uuid(m->uuid, new, 0);
-@@ -1409,7 +1411,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
+@@ -1545,7 +1547,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
  	map_free(map);
  	sysfs_free(content);
  	if (!m)
@@ -69,7 +69,7 @@ index 6aed7e6b..7a16dc9e 100644
  	uuid_text(new, text);
  	pr_err("mdadm.conf names the container of %s by UUID %s, it has %s now: update mdadm.conf\n",
  	       m->devname ? m->devname : m->member, uuid_text(old, buf), text);
-@@ -1421,6 +1423,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
+@@ -1557,6 +1559,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
  		}
  	if (c)
  		memcpy(c->uuid, new, sizeof(new));
@@ -77,11 +77,11 @@ index 6aed7e6b..7a16dc9e 100644
  }
  
  struct mddev_ident *conf_match(struct supertype *st,
-diff --git a/mdadm.8.in b/mdadm.8.in
-index 5ff2058b..be2518c3 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
-@@ -2866,6 +2866,18 @@ or
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index a476ad6e..3a17e5c7 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
+@@ -2877,6 +2877,18 @@ or
  .B domain
  and if the destination array has a failed drive but no spares.
  
@@ -101,10 +101,10 @@ index 5ff2058b..be2518c3 100644
  These events are passed to a separate program (if specified) and may
  be mailed to a given E-mail address.
 diff --git a/mdadm.h b/mdadm.h
-index 58b9a302..fac773c9 100644
+index fe89afcb..d9c625d7 100644
 --- a/mdadm.h
 +++ b/mdadm.h
-@@ -1681,7 +1681,7 @@ extern struct mddev_ident *conf_match(struct supertype *st,
+@@ -1682,7 +1682,7 @@ extern struct mddev_ident *conf_match(struct supertype *st,
  				      struct mdinfo *info,
  				      char *devname,
  				      int verbose, int *rvp);

@@ -1,0 +1,69 @@
+From 083ee1e161ed5b126be4c2af541494b8cff50f00 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:35:41 +0500
+Subject: [PATCH 177/178] super-amd: the manager looks for a spare once a disk
+ catches up
+
+A disk that missed configurations gets the live one from mdmon
+(amd_catch_up) once it is idle; till then it is no spare
+(amd_spare_disk wants it up to date).  The manager looks for a spare as
+a volume is taken over or degrades: if that was before the disk caught
+up - the volumes assembled from the first disks, the others still on
+their way (-I per disk) - the volume waited degraded for the next event
+with the spare there.  Ask for a check as a disk catches up, as at the
+end of a migration.
+
+Seen with a RAID0 -> RAID10 recorded with both new mirrors failed and a
+spare in the container (vm-test stage 107e, about one run in eight):
+mdmon ended the migration as the volume started, and caught up the
+spare a third of a second later; the RAID10 stayed [4/2].
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index c3d3549b..89d0b520 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -16463,13 +16463,16 @@ static int amd_md_holds(struct supertype *st, const struct amd_disk *d)
+  * configuration that md runs in sync (amd_md_holds).  Only while the packet
+  * in memory is the one committed; else the next configuration written
+  * reaches the disk (amd_write_config) - one md runs, here once that is
+- * written.
++ * written.  A disk up to date may be the spare a degraded volume waits for
++ * (amd_spare_disk): the manager looks again, as at the end of a migration
++ * (amd_sync_ended_logs).
+  */
+ static void amd_catch_up(struct supertype *st)
+ {
+ 	struct amd_super *super = st->sb;
+ 	struct amd_packet_header *h = super->packet;
+ 	unsigned int nsec = (super->packet_len + AMD_SECTOR - 1) / AMD_SECTOR;
++	struct active_array *a;
+ 	struct amd_disk *d;
+ 
+ 	if (!h || !super->iobuf || super->config_dirty)
+@@ -16482,10 +16485,14 @@ static void amd_catch_up(struct supertype *st)
+ 		if (amd_checksum((char *)h + 0x0c, super->packet_len - 0x0c) !=
+ 		    __le64_to_cpu(h->checksum))
+ 			return;
+-		if (amd_put_packet(d, h, nsec) == 0 &&
+-		    amd_put_commit(super, d, super->generation) == 0)
+-			amd_kmsg("disk %d:%d missed configurations: it has the live one again",
+-				 d->major, d->minor);
++		if (amd_put_packet(d, h, nsec) != 0 ||
++		    amd_put_commit(super, d, super->generation) != 0)
++			continue;
++		amd_kmsg("disk %d:%d missed configurations: it has the live one again",
++			 d->major, d->minor);
++		for (a = st->arrays; a; a = a->next)
++			if (a->container && !a->to_remove)
++				a->check_degraded = 1;
+ 	}
+ }
+ 
+-- 
+2.47.3
+

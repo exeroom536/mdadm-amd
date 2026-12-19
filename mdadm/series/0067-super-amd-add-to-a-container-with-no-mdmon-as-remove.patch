@@ -1,7 +1,7 @@
-From e4cca86526d85131c494a94f3fab6bbac32013ff Mon Sep 17 00:00:00 2001
+From 62fa776d74835a1c6ae6ea5235f49dddbd319dbc Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 01:17:10 +0500
-Subject: [PATCH 067/167] super-amd: --add to a container with no mdmon, as
+Subject: [PATCH 067/178] super-amd: --add to a container with no mdmon, as
  --remove does
 
 mdmon does not run for a container whose volumes are RAID0 or Volume
@@ -16,14 +16,14 @@ replaces the one of @st: Manage calls sync_metadata next.
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- mdadm.8.in  |   6 +--
- super-amd.c | 146 +++++++++++++++++++++++++++++++++++++++++-----------
+ man/mdadm.8.in |   6 +-
+ super-amd.c    | 146 ++++++++++++++++++++++++++++++++++++++-----------
  2 files changed, 118 insertions(+), 34 deletions(-)
 
-diff --git a/mdadm.8.in b/mdadm.8.in
-index eaf15b74..d54d9418 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index b4bfd8d4..2cef95eb 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
 @@ -444,9 +444,9 @@ format for 4Kn disks.
  A disk added to the container with
  .B \-\-add

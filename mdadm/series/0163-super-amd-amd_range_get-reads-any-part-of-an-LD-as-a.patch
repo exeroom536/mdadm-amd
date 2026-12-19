@@ -1,7 +1,7 @@
-From e68789f10ee3dd0861e5b29548ece934400215e0 Mon Sep 17 00:00:00 2001
+From 74e804452fb0849d39949455e3f99ddc6489bc64 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 14:54:58 +0500
-Subject: [PATCH 163/167] super-amd: amd_range_get() reads any part of an LD,
+Subject: [PATCH 163/178] super-amd: amd_range_get() reads any part of an LD,
  as amd_old_stripe_get() a stripe
 
 amd_old_stripe_get() read the stripes of the old layout over one stripe

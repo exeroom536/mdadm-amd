@@ -1,7 +1,7 @@
-From 088e2513cf76475e716572f6ac12579cfb86f505 Mon Sep 17 00:00:00 2001
+From e0091ee13b11d562fd55b2e036889696097e0ee3 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 22:04:26 +0500
-Subject: [PATCH 136/167] imsm: a late reshape manager leaves an array
+Subject: [PATCH 136/178] imsm: a late reshape manager leaves an array
  assembled again alone
 
 imsm_manage_reshape() waits for md at each migration unit.  Stopped
@@ -22,10 +22,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  1 file changed, 16 insertions(+), 5 deletions(-)
 
 diff --git a/super-intel.c b/super-intel.c
-index ab4a95b7..7f94688c 100644
+index 13b22e97..3788f537 100644
 --- a/super-intel.c
 +++ b/super-intel.c
-@@ -12612,7 +12612,7 @@ int check_degradation_change(struct mdinfo *info,
+@@ -12624,7 +12624,7 @@ int check_degradation_change(struct mdinfo *info,
   * Parameters:
   *	afd		: Backup handle (nattive) - not used
   *	sra		: general array info
@@ -34,7 +34,7 @@ index ab4a95b7..7f94688c 100644
   *	st		: supertype structure
   *	blocks		: size of critical section [blocks]
   *	fds		: table of source device descriptor
-@@ -12817,6 +12817,12 @@ static int imsm_manage_reshape(
+@@ -12829,6 +12829,12 @@ static int imsm_manage_reshape(
  			dprintf("wait_for_reshape_imsm returned error!\n");
  			goto abort;
  		}
@@ -47,7 +47,7 @@ index ab4a95b7..7f94688c 100644
  
  		if (save_checkpoint_imsm(st, sra, UNIT_SRC_NORMAL) == 1) {
  			/* ignore error == 2, this can mean end of reshape here
-@@ -12861,10 +12867,15 @@ static int imsm_manage_reshape(
+@@ -12873,10 +12879,15 @@ static int imsm_manage_reshape(
  
  abort:
  	free(buf);

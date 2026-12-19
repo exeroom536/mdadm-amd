@@ -1,7 +1,7 @@
-From 5dd30eb5d2801edfbe266ac99e4fd52f686f0540 Mon Sep 17 00:00:00 2001
+From e538b7a581be845583c31aa1d125f0f9617d8107 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 14:09:28 +0500
-Subject: [PATCH 150/167] super-amd: -E shows the task priority rcadm set, not
+Subject: [PATCH 150/178] super-amd: -E shows the task priority rcadm set, not
  the one below
 
 rcadm -p k writes 0x63 for 1, 1 for 10 and 110 - 10 k between them

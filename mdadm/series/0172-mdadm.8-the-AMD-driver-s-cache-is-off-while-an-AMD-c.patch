@@ -1,0 +1,40 @@
+From 1eb5f4cfeac04f38332d198c9f5580f4f6452000 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 13:50:56 +0500
+Subject: [PATCH 172/178] mdadm.8: the AMD driver's cache is off while an AMD
+ chunk changes
+
+Say that the new layout of an AMD chunk change has the AMD driver's
+cache off until the migration ends (the patch before), and how to set
+it again after a migration the AMD driver ended.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ man/mdadm.8.in | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index eb110aff..97071821 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
+@@ -420,7 +420,16 @@ menu makes (64, 128 or 256 KiB): md reshapes it the same way, the data
+ moving 9 MiB down on each disk (a RAID0 as a RAID4 without its parity,
+ again).  The AMD software itself never changes the
+ chunk; mdadm records the change as a migration its driver carries out, so
+-that the AMD driver goes on with one stopped midway.  Data a migration
++that the AMD driver goes on with one stopped midway.  Until it ends, the
++new layout has the AMD driver's cache off (read-ahead and write back, see
++.BR \-\-update\-subarray ):
++with them the AMD driver hangs reads and writes of the moved part and
++fails the migration, as its cache is not made for a change of the chunk.
++The volume's setting stays recorded and is back when mdmon ends the
++migration; one the AMD driver ends leaves the volume without it, to be set
++again with
++.BR \-\-update\-subarray .
++Data a migration
+ moved down before go back up 9 MiB, from the end of the volume, as AMD
+ would move them (md reshapes it backwards); the chunk alone then, not with
+ more disks at once (AMD would move them in place, in regions md cannot
+-- 
+2.47.3
+

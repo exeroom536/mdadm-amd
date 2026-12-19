@@ -1,0 +1,102 @@
+From f13ffd564409845c26df7f1423879e32961b3236 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:18:40 +0500
+Subject: [PATCH 173/178] super-amd: RAID0 -> RAID10 with no new mirror in
+ service ends at once
+
+A RAID0 becoming a RAID10 goes on without a new mirror that fails or is
+recorded missing midway, the others being copied.  With all of them out
+of service - md failed each, they were missing at start-up, or the AMD
+driver left them so - md runs the RAID10 degraded with nothing to
+recover, and nothing ended the migration: the packet kept both LDs for
+good, and no spare was taken for the mirrors.
+
+The AMD driver goes on with a transform until an LD of it is dead
+(rcblob 9.3.3 RC_CheckTransformStatus; a RAID10 is dead only with both
+elements of a pair out, IsArrayDead), copies onto the elements in service
+- the members, their data where they were - and ends it with the RAID10
+critical.  mdmon records that end at once, as soon as md runs the volume
+with the missing mirrors recorded: the "100 %" packet, the log cleared,
+the final packet.  The mirrors are rebuilt then as any member out of
+service: in place onto a disk back, or onto a spare.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 47 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/super-amd.c b/super-amd.c
+index 2ec1ad3a..cf5aa46e 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -1250,6 +1250,23 @@ static int amd_grow_target(const struct amd_vol *v, int slot)
+ 	       (v->grow == AMD_GROW_MIRRORS && slot % 2 == 1);
+ }
+ 
++/*
++ * @v is a RAID0 becoming a RAID10 with none of its new mirrors in service:
++ * each failed or went missing (amd_mirror_failed, amd_mark_missing), or the
++ * AMD driver left them so.
++ */
++static int amd_mirrors_gone(const struct amd_vol *v)
++{
++	int slot;
++
++	if (v->grow != AMD_GROW_MIRRORS)
++		return 0;
++	for (slot = 1; slot < v->nel; slot += 2)
++		if (amd_element_usable(&v->el[slot]))
++			return 0;
++	return 1;
++}
++
+ /*
+  * Slot @i of @v is in service in the LD and, while a transform runs, in
+  * its second copy too: the AMD BIOS takes a stale member out of the second
+@@ -16014,6 +16031,32 @@ static void amd_grow_done(struct amd_super *super, int vol)
+ 	v->mon.tlog_dirty = 2;
+ }
+ 
++/*
++ * md runs RAID0 -> RAID10 @vol with none of its new mirrors in service
++ * (amd_mirrors_gone): it has nothing to recover, and the migration would
++ * be pending for good.  The AMD driver goes on with a transform until an
++ * LD of it is dead (rcblob RC_CheckTransformStatus @0018ec70; a RAID10 is
++ * dead with both elements of a pair out, IsArrayDead @0012cdb0), copying
++ * onto the elements in service - the members [i][0], their data where
++ * they were - and ends it with the RAID10 critical
++ * (RC_TransformUpdateDriver).  That end is recorded at once; the mirrors
++ * are rebuilt then as any member out of service is, onto a spare or in
++ * place (amd_find_spare).
++ */
++static void amd_end_mirrorless(struct amd_super *super, int vol)
++{
++	struct amd_vol *v = &super->vol[vol];
++
++	if (!amd_transform_copied(v))
++		amd_kmsg("subarray-%d: none of its new mirrors in service: the migration to RAID10 ends, the RAID10 critical",
++			 vol);
++	/* the one md recovered last stood for them all (amd_mirror_failed) */
++	v->mon.rebuilding = 0;
++	v->mon.rebuild_done = 0;
++	v->mon.rebuild_recorded = 0;
++	amd_grow_done(super, vol);
++}
++
+ /*
+  * The final packet of a migration (rcraid 9.3.3), its log cleared: the LD
+  * it made alone, its generation as it was made, State as its members are.
+@@ -16622,6 +16665,10 @@ static void amd_sync_transforms(struct amd_super *super)
+ 		if (v->mon.tlog_restart &&
+ 		    (!v->link || amd_sync_tlog(super, vol, 0, type) == 0))
+ 			v->mon.tlog_restart = 0;
++		/* md runs it, missing mirrors recorded (amd_mark_missing) */
++		if (v->mon.members_checked && amd_mirrors_gone(v) &&
++		    amd_all_disks_here(super))
++			amd_end_mirrorless(super, vol);
+ 		/* rebuild or migration progress (RESTORE_SEGMENTS, NORMAL) */
+ 		if (v->mon.rebuilding && v->mon.rebuild_recorded == 1 && v->mon.tlog_dirty == 1 &&
+ 		    !v->mon.rebuild_done &&
+-- 
+2.47.3
+

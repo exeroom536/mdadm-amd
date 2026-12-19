@@ -1,7 +1,7 @@
-From 24b5db97884a9c762b71dce6617ed609890a84f8 Mon Sep 17 00:00:00 2001
+From dd783b8504183f9080b0578d808a8e4cb2b21bd8 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 08:00:27 +0500
-Subject: [PATCH 109/167] monitor: a member that wants replacement has the
+Subject: [PATCH 109/178] monitor: a member that wants replacement has the
  manager look for a spare
 
 mdadm --replace marks a member of an array as wanting replacement
@@ -26,7 +26,7 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  3 files changed, 16 insertions(+)
 
 diff --git a/mdadm.h b/mdadm.h
-index 0e9dd845..198a7203 100644
+index d29b78d3..5399790f 100644
 --- a/mdadm.h
 +++ b/mdadm.h
 @@ -356,6 +356,7 @@ struct mdinfo {
@@ -84,7 +84,7 @@ index 7527d1bd..768e1b01 100644
  
  	/* Update reshape checkpoint, depending if it finished or progressed */
 diff --git a/sysfs.c b/sysfs.c
-index 0bef6407..53f0166a 100644
+index 764fb991..37da1756 100644
 --- a/sysfs.c
 +++ b/sysfs.c
 @@ -99,6 +99,7 @@ mapping_t sysfs_memb_states[] = {

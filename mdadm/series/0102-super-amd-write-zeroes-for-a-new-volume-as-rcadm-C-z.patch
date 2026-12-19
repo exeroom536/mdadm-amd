@@ -1,7 +1,7 @@
-From a19e3a1b1e36aecee060b3be4a58d7b174993a5c Mon Sep 17 00:00:00 2001
+From fcf3eae815dce56ac787e51dfa42adbca034f8f4 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 03:30:44 +0500
-Subject: [PATCH 102/167] super-amd: --write-zeroes for a new volume, as rcadm
+Subject: [PATCH 102/178] super-amd: --write-zeroes for a new volume, as rcadm
  -C -z
 
 --write-zeroes was refused for an AMD volume: Create zeroes
@@ -22,14 +22,14 @@ zeroed too (there is nothing to keep in sync, the data are zeroes).
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- mdadm.8.in  |  7 ++++
- super-amd.c | 92 ++++++++++++++++++++++++++++++++++++++++++++---------
+ man/mdadm.8.in |  7 ++++
+ super-amd.c    | 92 ++++++++++++++++++++++++++++++++++++++++++--------
  2 files changed, 84 insertions(+), 15 deletions(-)
 
-diff --git a/mdadm.8.in b/mdadm.8.in
-index b5a5d382..d26fd8c5 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index 64610b1f..e78dab5e 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
 @@ -493,6 +493,13 @@ A volume created in the container takes global hot spares as
  members too (when no disks are named, only after the disks that are not
  spares), and they are spares no more; a dedicated hot spare of another

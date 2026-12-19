@@ -1,7 +1,7 @@
-From dda42d208c95d55dda8331bfe8baa7c01d5c733b Mon Sep 17 00:00:00 2001
+From 45dcdd85248df34735a9d273875597e6e3dd2aa8 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 13:04:43 +0500
-Subject: [PATCH 126/167] super-amd: turn off a write cache the AMD label has
+Subject: [PATCH 126/178] super-amd: turn off a write cache the AMD label has
  off
 
 RAIDXpert2 keeps the cache settings of each disk ("Change Cache
@@ -25,14 +25,14 @@ read-ahead is not set (the kernel has no setting for it), nor is NVMe.
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- mdadm.8.in  |  10 +++++
- super-amd.c | 113 +++++++++++++++++++++++++++++++++++++++++++++++++++-
+ man/mdadm.8.in |  10 +++++
+ super-amd.c    | 113 ++++++++++++++++++++++++++++++++++++++++++++++++-
  2 files changed, 122 insertions(+), 1 deletion(-)
 
-diff --git a/mdadm.8.in b/mdadm.8.in
-index f8b18e18..a1a87fcd 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index e30a01ef..cf042de1 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
 @@ -603,6 +603,16 @@ and
  .B \-\-detail
  show the name as AMD has it.

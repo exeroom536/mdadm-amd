@@ -1,7 +1,7 @@
-From a0a98c5924a665786489a77cc2269bfaf4e90acd Mon Sep 17 00:00:00 2001
+From 08f7f2d03d1328a1de67ef2260eb784bd31191fd Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 12:15:32 +0500
-Subject: [PATCH 129/167] super-amd: --grow --add of a Volume: one more member
+Subject: [PATCH 129/178] super-amd: --grow --add of a Volume: one more member
  at its end
 
 An AMD Volume (md linear) gets a member on one more disk of the
@@ -27,14 +27,14 @@ take --force, as with --create.  The element is placed as -C places one
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- mdadm.8.in  |  12 +++
- super-amd.c | 303 ++++++++++++++++++++++++++++++++++++++++++++++++----
+ man/mdadm.8.in |  12 ++
+ super-amd.c    | 303 +++++++++++++++++++++++++++++++++++++++++++++----
  2 files changed, 293 insertions(+), 22 deletions(-)
 
-diff --git a/mdadm.8.in b/mdadm.8.in
-index 34dfd698..5ff2058b 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index 5ba80547..a476ad6e 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
 @@ -436,6 +436,18 @@ Several the AMD driver left midway in a container are finished one after
  another; the others are read-only meanwhile.
  A Volume runs as an md linear array: it needs the md-linear module, which

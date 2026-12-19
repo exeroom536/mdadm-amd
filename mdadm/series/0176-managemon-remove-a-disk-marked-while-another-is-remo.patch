@@ -1,0 +1,100 @@
+From 165cf55b5b4300090ba940b3decd522e18c837d0 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 19:39:03 +0500
+Subject: [PATCH 176/178] managemon: remove a disk marked while another is
+ removed, then look for a spare
+
+The monitor marks a failed disk for removal (man_disk_to_remove) and
+sets check_member_remove; the manager removes the marked disks, replaces
+the array with a copy if any went - check_member_remove cleared in the
+copy when all it saw marked have gone - and then looks for a spare
+(check_degraded).  The two threads do this at once: a removal waits for
+md (suspend), and the monitor may mark another disk meanwhile, after the
+manager's loop has passed it.  Then:
+- the copy has that disk marked but check_member_remove clear, and the
+  monitor skips a disk marked for removal: nobody removes it;
+- the manager goes on to look for a spare with that disk still in the
+  array: activate_spare() finds its slot taken, check_degraded is
+  cleared, and nothing sets it again once the disk is out.
+The array keeps the failed disk, or runs degraded with a spare in the
+container, until another event.
+
+Seen with two members of an AMD RAID10 failing within a few ms (mdadm
+-f one after the other, vm-test stage 107): the second stayed faulty in
+md, or was removed and the container's spare not taken - about one run
+in eight, every other one under strace, Linux 6.12 and 7.3.  strace
+shows the monitor unblocking the second disk while the manager writes
+"remove" to the first.
+
+Set check_member_remove of the copy by its disks - one still marked is
+still to remove, and the manager comes back for it - and look for a
+spare only when no disk is left to remove.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+
+Fixes: 07ad253044f5 ("mdmon: delegate removal to managemon")
+---
+ managemon.c | 23 +++++++++++++++++------
+ 1 file changed, 17 insertions(+), 6 deletions(-)
+
+diff --git a/managemon.c b/managemon.c
+index 6ffec8ab..68a3ebf8 100644
+--- a/managemon.c
++++ b/managemon.c
+@@ -565,7 +565,6 @@ static void manage_member(struct mdstat_ent *mdstat,
+ 
+ 	if (a->check_member_remove) {
+ 		bool any_removed = false;
+-		bool all_removed = true;
+ 		struct mdinfo *disk;
+ 
+ 		for (disk = a->info.devs; disk; disk = disk->next) {
+@@ -574,13 +573,11 @@ static void manage_member(struct mdstat_ent *mdstat,
+ 
+ 			if (disk->mon_descriptors_not_used == false) {
+ 				/* To early, repeat later */
+-				all_removed = false;
+ 				remove_retry = true;
+ 				continue;
+ 			}
+ 
+ 			if (managemon_disk_remove(disk, a->info.sys_name)) {
+-				all_removed = false;
+ 				remove_retry = true;
+ 				continue;
+ 			}
+@@ -591,14 +588,28 @@ static void manage_member(struct mdstat_ent *mdstat,
+ 		if (any_removed) {
+ 			struct active_array *newa = duplicate_aa(a);
+ 
+-			if (all_removed)
+-				newa->check_member_remove = false;
++			/*
++			 * The monitor marks disks in a while the loop above
++			 * runs (a removal takes a while): one marked after the
++			 * loop passed it is still to remove, in the copy too.
++			 */
++			newa->check_member_remove = false;
++			for (disk = newa->info.devs; disk; disk = disk->next)
++				if (disk->man_disk_to_remove) {
++					newa->check_member_remove = true;
++					remove_retry = true;
++				}
+ 
+ 			replace_array(container, a, newa);
+ 			a = newa;
+ 		}
+ 
+-		if (!all_removed)
++		/*
++		 * A spare is looked for once no disk is left to remove:
++		 * activate_spare() sees the slot taken till then, and
++		 * nothing asks for a check again after the removal.
++		 */
++		if (a->check_member_remove)
+ 			return;
+ 	}
+ 
+-- 
+2.47.3
+

@@ -1,7 +1,7 @@
-From 6d73ab98c60a0e0661f06cdb129c1713b304ca35 Mon Sep 17 00:00:00 2001
+From 4258ad702b551bf951fcb82523f7e41121042088 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:52 +0500
-Subject: [PATCH 024/167] Assemble: look at every slotless device for the
+Subject: [PATCH 024/178] Assemble: look at every slotless device for the
  newest superblock
 
 Assemble() bases the array on the superblock of the newest device and
@@ -29,10 +29,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  1 file changed, 13 insertions(+), 4 deletions(-)
 
 diff --git a/Assemble.c b/Assemble.c
-index 8d062daa..b4f7e1f6 100644
+index 4665cd7b..9eff5b23 100644
 --- a/Assemble.c
 +++ b/Assemble.c
-@@ -1394,7 +1394,7 @@ int Assemble(char *mddev, struct mddev_ident *ident,
+@@ -1387,7 +1387,7 @@ int Assemble(char *mddev, struct mddev_ident *ident,
  	int devcnt;
  	unsigned int okcnt, sparecnt, rebuilding_cnt, journalcnt;
  	int journal_clean = 0;
@@ -41,7 +41,7 @@ index 8d062daa..b4f7e1f6 100644
  	int was_forced = 0;
  	int most_recent = 0;
  	int chosen_drive;
-@@ -1727,9 +1727,18 @@ try_again:
+@@ -1720,9 +1720,18 @@ try_again:
  	 */
  	chosen_drive = -1;
  	st->ss->free_super(st);

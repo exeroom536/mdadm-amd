@@ -1,7 +1,7 @@
-From d764c672f786ade4248803b94fbd261e6165df21 Mon Sep 17 00:00:00 2001
+From 0692d75e4710e91fbd233794dcc961c124fb3d53 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 02:25:44 +0500
-Subject: [PATCH 142/167] imsm: a late reshape manager checks for the array
+Subject: [PATCH 142/178] imsm: a late reshape manager checks for the array
  before each unit
 
 imsm_manage_reshape() checks that the members it was given are still in
@@ -30,10 +30,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  1 file changed, 12 insertions(+)
 
 diff --git a/super-intel.c b/super-intel.c
-index 71b9f018..5c80613c 100644
+index be49bae7..391864a0 100644
 --- a/super-intel.c
 +++ b/super-intel.c
-@@ -12735,6 +12735,15 @@ static int imsm_manage_reshape(
+@@ -12747,6 +12747,15 @@ static int imsm_manage_reshape(
  			* current_migr_unit(migr_rec);
  		unsigned long long border;
  
@@ -49,7 +49,7 @@ index 71b9f018..5c80613c 100644
  		/* Check that array hasn't become failed.
  		 */
  		degraded = check_degradation_change(sra, fds, degraded);
-@@ -12812,6 +12821,9 @@ static int imsm_manage_reshape(
+@@ -12824,6 +12833,9 @@ static int imsm_manage_reshape(
  		/* limit next step to array max position */
  		if (next_step > max_position)
  			next_step = max_position;

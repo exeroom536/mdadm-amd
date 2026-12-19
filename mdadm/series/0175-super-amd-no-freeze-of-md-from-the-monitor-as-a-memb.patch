@@ -1,0 +1,130 @@
+From 10598e157a7a6f1576b0c1fb34ed933953d96bc7 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 13:43:12 +0500
+Subject: [PATCH 175/178] super-amd: no freeze of md from the monitor as a
+ member fails during --replace
+
+As a member fails while another is replaced, mdmon dropped the
+replacement and froze md first (sync_action, from the monitor, before
+the packet): action_store() waits for the copy to stop
+(stop_sync_thread).  raid5 handles no stripe until the failure is
+recorded - MD_SB_CHANGE_PENDING, cleared by mdmon's "active" after the
+packet (raid5d, handle_stripe) - so a copy with stripes in flight never
+stops: mdmon hangs in D for good, and so do the writes to the volume
+(6.12 and 7.3 alike; with the copy at full speed every time).  raid10's
+copy waits the same way for writes that failed on the member, parked
+until the failure is recorded (raise_barrier, raid10d): a real write
+error on the member hangs it too.
+
+The freeze only kept md from ending the replacement between mdmon's
+look at the spare and the spare's md_error().  The look is at the
+recovery offset now too: md_do_sync() sets it to MaxSector as the copy
+ends uninterrupted, and md makes such a spare the slot's member as it
+reaps the copy (*_spare_active) - that end is recorded, as before.
+Where the copy waits for mdmon (raid5, raid10 with failed writes) it
+cannot end meanwhile.  The copy of raid1 and raid10 that runs on may
+end between the look and the write: md refuses to fail the slot's last
+copy then (MD_BROKEN set all the same, until md is restarted), and the
+end is recorded.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 61 +++++++++++++++++++++++++++++++++++++++--------------
+ 1 file changed, 45 insertions(+), 16 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index f159a9ba..c3d3549b 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -12257,6 +12257,24 @@ static void amd_replace_step(struct active_array *a, struct amd_vol *v)
+ 	}
+ }
+ 
++/*
++ * Has the copy onto @dev reached its end - read now?  md_do_sync() sets the
++ * recovery offset of the device it recovers to MaxSector ("none") as it
++ * ends uninterrupted (md_finish_sync() in 7.x), and md makes the device a
++ * member as it reaps the copy (raid1/raid10/raid5 *_spare_active: not
++ * Faulty, recovery offset MaxSector) - whatever fails in between.
++ */
++static bool amd_dev_recovered_now(const struct mdinfo *dev)
++{
++	char buf[SYSFS_MAX_BUF_SIZE];
++
++	if (amd_dev_insync_now(dev))
++		return true;
++	return is_fd_valid(dev->recovery_fd) &&
++	       sysfs_fd_get_str(dev->recovery_fd, buf, sizeof(buf)) > 0 &&
++	       str_is_none(buf);
++}
++
+ /*
+  * Member @m of @v failed while md replaces member n (mdadm --replace).  md
+  * goes on with n's disk, in sync all along, but the packet has it offline
+@@ -12264,14 +12282,24 @@ static void amd_replace_step(struct active_array *a, struct amd_vol *v)
+  * would be recorded offline - to the AMD driver, the BIOS and the next
+  * assembly alike - its data whole.  The replacement goes instead, as when
+  * md fails its spare (amd_replace_step), and md is to drop the spare: else
+- * it would end the replacement and fail the member the packet has.
+- * md is frozen first: it restarts the copy as @m fails, and the copy of
+- * raid1, raid10 and raid5 does not wait for @m to be unblocked, so the
+- * spare may be in sync by now - the slot's member then, and md_error() on
+- * it would fail the volume (MD_BROKEN: writes fail).  Such an end is
+- * recorded instead.  md completes no write until the monitor unblocks @m,
+- * after the packet is written; it unfreezes md then too.  The spare's disk
+- * is not failed: md may rebuild @m onto it.
++ * it would end the replacement and fail the member the packet has.  A copy
++ * at its end is recorded as ended instead: md makes that spare the slot's
++ * member whatever comes, and md_error() on it would fail the volume
++ * (MD_BROKEN: writes fail).  The spare's disk is not failed: md may
++ * rebuild @m onto it.  md completes no write without @m until the packet
++ * is written (MD_SB_CHANGE_PENDING, @m blocked): a power loss before it
++ * finds the previous packet true.
++ * md is not frozen for the look at the spare: a freeze waits for the copy
++ * to stop (action_store -> stop_sync_thread), and the copy may be waiting
++ * for this very packet - raid5 handles no stripe while @m's failure is
++ * unrecorded (raid5d, handle_stripe: MD_SB_CHANGE_PENDING), raid10's copy
++ * waits for the writes that failed on @m, parked till then (raise_barrier;
++ * raid10d) - mdmon and md would wait for each other for good (q33base,
++ * q33repl: 6.12 and 7.3).  Such a copy does not move either: what is read
++ * holds.  The copy of raid1, and of raid10 without failed writes, runs on
++ * and may end between the look and the write: md refuses to fail the
++ * spare then - the slot's last copy, MD_BROKEN set all the same until md
++ * is restarted - and the end is recorded.
+  */
+ static void amd_replace_lost(struct active_array *a, struct amd_vol *v,
+ 			     int m)
+@@ -12283,21 +12311,22 @@ static void amd_replace_lost(struct active_array *a, struct amd_vol *v,
+ 
+ 	if (amd_volume_state(super, v) != AMD_LD_STATE_OFFLINE)
+ 		return;
+-	if (sysfs_set_str(&a->info, NULL, "sync_action", "frozen") != 0) {
+-		amd_kmsg("subarray-%d: member %d failed while member %d is replaced, and md cannot be frozen: the volume recorded offline",
+-			 vol, m, n);
+-		return;
+-	}
+-	a->next_action = idle;
+ 	spare = amd_disk_dev(super, a, id);
+-	if (spare && amd_dev_insync_now(spare)) {
++	if (spare && amd_dev_recovered_now(spare)) {
+ 		v->mon.rebuild_done = 1;	/* recorded by amd_sync_metadata */
+ 		return;
+ 	}
+ 	if (spare && sysfs_set_memb_state_fd(spare->state_fd, MEMB_STATE_FAULTY,
+-					     NULL) != MDADM_STATUS_SUCCESS)
++					     NULL) != MDADM_STATUS_SUCCESS) {
++		if (amd_dev_insync_now(spare)) {
++			amd_kmsg("subarray-%d: member %d failed as md ended replacing member %d: the end recorded",
++				 vol, m, n);
++			v->mon.rebuild_done = 1;	/* amd_sync_metadata */
++			return;
++		}
+ 		amd_kmsg("subarray-%d: md did not drop disk %016llx replacing member %d",
+ 			 vol, (unsigned long long)id, n);
++	}
+ 	amd_kmsg("subarray-%d: member %d failed while member %d is replaced: the replacement dropped, member %d in service again",
+ 		 vol, m, n, n);
+ 	amd_replace_drop(a, v);
+-- 
+2.47.3
+

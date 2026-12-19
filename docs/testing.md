@@ -150,6 +150,20 @@ started. No SELinux denials. The tree the script lays out is the same, file for 
   before put back, Linux read all 60 GiB right); with write back off it went on while 20 GiB were written there, and
   Linux finished it, every sector right; the BIOS menu shows both volumes Normal. A RAID0 of 3 disks, 64 → 256 KiB,
   by Linux to the end, three times. Each of the two Windows tries was done once.
+- 1.6.7 (packages of the release candidate before the `--examine` fix), kernel 7.3.7: the same RAID0 stripe size
+  change, started by Linux and stopped at 1.7 %. With 1.6.6 the Windows driver 9.3.3.218 (write back on, the
+  default) failed it again 4 s into a write and recorded it failed on the disks; `mdadm --assemble --force` of
+  1.6.7 put its three members back, md went on from 29.4 % and ended it, all 60 GiB as written. With 1.6.7 (the
+  new layout without the AMD driver's cache) Windows wrote 20 GiB to it midway and read them back right, slowly
+  (some 2 MB/s, its driver moving the data at the same time); Linux finished it, all 60 GiB right, and the volume
+  had its cache setting back. Kernel 7.3.9: the `md-bitmap-ext-dkms` module of 1.6.7 loads and the volumes
+  assemble. Each try was done once.
+- 1.6.7, kernels 7.3.9 and 6.18.68 LTS: a RAID0 of 2 SSDs, 64 → 256 KiB, by Linux to the end — the BIOS menu shows
+  it Normal, 256 KB, with its cache setting back, and Windows reads all 20 GiB right. A RAID0 of 2 SSDs → RAID10
+  onto 2 HDD spares, stopped midway and run without the HDDs: `mdmon` ends it as a RAID10, Critical; the BIOS menu
+  shows it so; Windows reads all 8 GiB right and rebuilds both mirrors onto the HDDs by itself; Linux then runs it
+  with 4 of 4, the data right, md check 0. On 6.18.68 LTS the module of 1.6.7 loads and the volumes assemble. Each
+  once.
 
 ## Emulation
 
@@ -255,13 +269,14 @@ An ASRock X670E RAID0 of two NVMe drives (our dump) and an ASUS X399 RAID10 (pub
 ## Test suites
 
 - The test suite in [tests/](../tests/README.md), on loop devices with metadata of real disks and of the emulated
-  board: 1189 checks in 117 stages (1.6.6: one failed in the full run by a fault of the test, fixed and repeated; two
+  board: 1209 checks in 118 stages for 1.6.7, all pass (on Linux 6.12; the two stages that need md-linear on 7.3.4); 1189 in 117 for 1.6.6 (one failed in the full run by a fault of the test, fixed and repeated; two
   parts skipped, they need md-linear; 865 for 1.6.5, 856 for 1.6.4, 850 for 1.6.3, 845
   for 1.6.1, 842 for 1.6, 797 for 1.5.1, 791 for 1.5, 639 for 1.4, 586 for 1.3, 573 for 1.2, 545 for 1.1; for 1.0: 530
   checks, 504 of them also on a plain VM without the controllers). Since 1.6.6 it has the stages of the features of
   1.6.5 too, which were tried before with a larger set of stages of the project on the same VM (1122 checks for
   1.6.5, all pass; on kernel 7.3.4 with the md bitmap module, 1126 before the `mdadm.conf` change). That set for
-  1.6.6, with a stage for each of its fixes: 1208 checks, all pass.
+  1.6.6, with a stage for each of its fixes: 1208 checks, all pass; for 1.6.7: 1228 checks, all pass, and the
+  stage of `--replace` races 20 times in a row on Linux 6.12.
 - The same suite with mdadm and mdmon built with AddressSanitizer and UBSan: no reports. A fuzzer on the metadata
   parser: no crashes. (Both for 1.0; for 1.6.5 the project's fuller test set under the sanitizers on a build before
   its last fixes, and the stages those fixes touch on the release: no reports.)
@@ -270,9 +285,9 @@ An ASRock X670E RAID0 of two NVMe drives (our dump) and an ASUS X399 RAID10 (pub
   is in `super-amd.c` alone; 1.6.4, whose changes to `--grow` and `mdmon` are common code: 69 pass, 0 fail, 1
   skipped, as for 1.6.1; 1.6.5 on upstream `2a52d0ba`: 69 pass, 0 fail, 1 skipped, and of the 40 long reshape tests
   the CI leaves out 39 pass, `07changelevelintr` failing now and then as without the patch; 1.6.6: 69 pass,
-  0 fail, 1 skipped). The upstream CI build
+  0 fail, 1 skipped; 1.6.7 on upstream `58489627`: 69 pass, 0 fail, 1 skipped). The upstream CI build
   matrix; no new compiler warnings on the distributions above and on i686, s390x, powerpc and musl (for 1.0; for
-  1.1 to 1.6.6 each patch of the series builds with gcc and clang without new warnings).
+  1.1 to 1.6.7 each patch of the series builds with gcc and clang without new warnings).
 
 ## Not tested
 
@@ -307,6 +322,10 @@ and copies; booting through an initramfs after the container's UUID changed; the
 (they lack the kernel fix by their sources), and reads that come as a RAID10 reshape starts (the workaround holds
 writes only); the fixes of 1.6.6 on real hardware but for the two migrations above, the BIOS menu and Windows after
 a replacement given up for a second failure, and RAIDABLE → RAID1 with a failed new mirror (the fix of RAID0 → RAID10 covers it by the code);
+the fixes of 1.6.7 on real hardware but for the RAID0 stripe size change with Windows, `--assemble --force` of it
+and the end of a RAID0 → RAID10 with no new mirror in service (the `mdmon` fixes for `--replace` and for two
+failures at once, a spare taken once it caught up), md rebuilding the mirrors of such a RAID10 (Windows did it
+first), and Windows going on with a migration that `--assemble --force` took back;
 other boards and BIOS versions.
 
 ## Not supported

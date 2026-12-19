@@ -1,7 +1,7 @@
-From d5243b9911c2465b2866c23b23015bf52490c605 Mon Sep 17 00:00:00 2001
+From 72da9026d3dd60784a37578eae309ab04ff793d6 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 12:15:15 +0500
-Subject: [PATCH 128/167] Grow: --add to a linear member array of a container
+Subject: [PATCH 128/178] Grow: --add to a linear member array of a container
 
 mdadm --grow --add refused a linear array of a container ("Cannot grow
 linear sub-arrays yet").  md cannot take the new device into the running
@@ -30,7 +30,7 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  3 files changed, 172 insertions(+), 9 deletions(-)
 
 diff --git a/Grow.c b/Grow.c
-index 1622e4aa..a1b7f777 100644
+index bd8e9620..1bfe9a62 100644
 --- a/Grow.c
 +++ b/Grow.c
 @@ -93,7 +93,166 @@ int restore_backup(struct supertype *st,
@@ -217,7 +217,7 @@ index 1622e4aa..a1b7f777 100644
  
  	nfd = open(newdev, O_RDWR|O_EXCL|O_DIRECT);
 diff --git a/mdadm.c b/mdadm.c
-index 6d73864b..89ac24e2 100644
+index 0f034d6a..ddea840e 100644
 --- a/mdadm.c
 +++ b/mdadm.c
 @@ -1692,7 +1692,8 @@ int main(int argc, char *argv[])
@@ -231,7 +231,7 @@ index 6d73864b..89ac24e2 100644
  					break;
  			}
 diff --git a/mdadm.h b/mdadm.h
-index 21203c34..eb3cc22f 100644
+index c11a5598..d3a43c88 100644
 --- a/mdadm.h
 +++ b/mdadm.h
 @@ -1365,10 +1365,10 @@ struct supertype {

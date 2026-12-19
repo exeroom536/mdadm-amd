@@ -1,7 +1,7 @@
-From f1d06007a2ec39fc2959159716c0cea07ff1459b Mon Sep 17 00:00:00 2001
+From aaf84242a558d5efb9d1dc2f3c0050ab271a54b1 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 14:08:55 +0500
-Subject: [PATCH 149/167] super-amd: -A --force without mdmon checks its write
+Subject: [PATCH 149/178] super-amd: -A --force without mdmon checks its write
 
 amd_force_volume() wrote the volume's members back in service without
 mdmon and went on whatever amd_write_changed() said, after telling

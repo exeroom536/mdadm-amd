@@ -1,7 +1,7 @@
-From d672a60863d6790b8680787472cf7fec245662d1 Mon Sep 17 00:00:00 2001
+From 58b1777d826e6380f629b6a25ed27bc480d08c5a Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 14:18:09 +0500
-Subject: [PATCH 159/167] super-amd: the write cache the AMD label sets leaves
+Subject: [PATCH 159/178] super-amd: the write cache the AMD label sets leaves
  the read cache alone
 
 sd's four cache types are its WCE and RCD bits (sd.c sd_cache_types).

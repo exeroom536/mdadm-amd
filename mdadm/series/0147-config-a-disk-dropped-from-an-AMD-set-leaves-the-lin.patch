@@ -1,7 +1,7 @@
-From 90cecc7aba6f9062957fd89703eefc3381dee845 Mon Sep 17 00:00:00 2001
+From 7e130e4f0992491cbf966e39ed5ac2d9c3c942a7 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 14:06:22 +0500
-Subject: [PATCH 147/167] config: a disk dropped from an AMD set leaves the
+Subject: [PATCH 147/178] config: a disk dropped from an AMD set leaves the
  lines of the set alone
 
 conf_follow_container() takes a member listed with no device of the
@@ -23,10 +23,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  1 file changed, 26 insertions(+), 7 deletions(-)
 
 diff --git a/config.c b/config.c
-index b6c624b0..6aed7e6b 100644
+index 34467d79..91cab628 100644
 --- a/config.c
 +++ b/config.c
-@@ -1304,11 +1304,29 @@ static bool names_container(struct mddev_ident *member,
+@@ -1440,11 +1440,29 @@ static bool names_container(struct mddev_ident *member,
  	       same_uuid(uuid, cont->uuid, 0);
  }
  
@@ -59,7 +59,7 @@ index b6c624b0..6aed7e6b 100644
   */
  static bool holds_member(struct mdinfo *list, int uuid[4], int swapuuid,
  			 bool running)
-@@ -1357,7 +1375,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
+@@ -1493,7 +1511,7 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
  	struct map_ent *map = NULL;
  	int old[4], new[4], uuid[4];
  	char buf[40], text[40];
@@ -68,7 +68,7 @@ index b6c624b0..6aed7e6b 100644
  
  	if (!is_container(info->array.level) || !st->ss->container_content)
  		return;
-@@ -1381,13 +1399,14 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
+@@ -1517,13 +1535,14 @@ void conf_follow_container(struct supertype *st, struct mdinfo *info)
  			continue;
  		if (!asked) {
  			content = st->ss->container_content(st, NULL);

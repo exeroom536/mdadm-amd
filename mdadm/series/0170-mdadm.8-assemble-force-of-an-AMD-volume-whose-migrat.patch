@@ -1,0 +1,41 @@
+From 5f495dbcc46a0828fb2e7c7de5da9a189be95045 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 08:38:05 +0500
+Subject: [PATCH 170/178] mdadm.8: --assemble --force of an AMD volume whose
+ migration the driver failed
+
+Say what --assemble --force does with an AMD volume whose migration
+the AMD driver failed (the patch before), and which members it leaves
+out of service.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ man/mdadm.8.in | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index f456a3e9..eb110aff 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
+@@ -468,6 +468,18 @@ it, as AMD's
+ .B "rcadm \-\-recover\-array"
+ does (which takes back all of them, the data of one that left first old).
+ An array already set up inactive for it has to be stopped first.
++So is a volume whose migration (one md runs: see
++.BR \-\-grow )
++the AMD driver gave up midway, its members out of service while their
++disks are fine (the AMD Windows driver with its write-back cache on, for
++example): md cannot start it, and mdadm says so.
++.B "\-\-assemble \-\-force"
++takes back its members in both layouts the configuration records for the
++migration, if their disks have the latest configuration - every member
++the driver took out with the others, not the new mirrors of a RAID0
++becoming a RAID10, which stay out of service - records the migration as
++mdadm records its own, and md goes on with it from where AMD's log has
++it.
+ .IP
+ .B \-\-examine
+ of a disk lists the volumes deleted from the configuration that its
+-- 
+2.47.3
+

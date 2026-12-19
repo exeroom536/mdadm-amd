@@ -1,7 +1,7 @@
-From e20011e9ebcfb3db6948332147d3964e6297d5f9 Mon Sep 17 00:00:00 2001
+From 178d8baf78c3199ff0064b4fcab6a78c18f89470 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 03:11:47 +0500
-Subject: [PATCH 093/167] mdadm.8: amd - hidden volumes, the background scan
+Subject: [PATCH 093/178] mdadm.8: amd - hidden volumes, the background scan
 
 --update=hidden / no-hidden and background-scan / no-background-scan of
 --update-subarray: what the AMD drivers do with them, that mdadm does
@@ -10,14 +10,14 @@ not start a hidden volume, and md's counterpart of the scan, a check
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- mdadm.8.in | 35 +++++++++++++++++++++++++++++++++--
+ man/mdadm.8.in | 35 +++++++++++++++++++++++++++++++++--
  1 file changed, 33 insertions(+), 2 deletions(-)
 
-diff --git a/mdadm.8.in b/mdadm.8.in
-index 7ef35114..a4c2b5cd 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
-@@ -2474,9 +2474,13 @@ option. The supported options are
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index b7a47ca1..4377f658 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
+@@ -2485,9 +2485,13 @@ option. The supported options are
  .BR no\-bitmap ,
  .BR read\-cache ,
  .BR no\-read\-cache ,
@@ -33,7 +33,7 @@ index 7ef35114..a4c2b5cd 100644
  
  The
  .B name
-@@ -2508,6 +2512,33 @@ options set the cache policy the AMD drivers (for Windows and Linux) use
+@@ -2519,6 +2523,33 @@ options set the cache policy the AMD drivers (for Windows and Linux) use
  for the volume; md does not cache.  Supported only for AMD subarrays,
  also while the array is running.
  

@@ -1,7 +1,7 @@
-From 18dc0585df8171d8642051bd6a62c5243bcbb581 Mon Sep 17 00:00:00 2001
+From fb3113add32b95263c024fca3acf2234c1b69639 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 18:09:53 +0500
-Subject: [PATCH 165/167] monitor: wake the manager when the metadata handler
+Subject: [PATCH 165/178] monitor: wake the manager when the metadata handler
  asks for a check
 
 A metadata handler may set check_degraded on an array itself, from the

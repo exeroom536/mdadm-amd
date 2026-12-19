@@ -1,7 +1,7 @@
-From e61cd903ddfa891a45e84044bc2f9e5d2e1951da Mon Sep 17 00:00:00 2001
+From 6af0169841e9e919c87bdebad84456ed4729f812 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 26 Nov 2026 22:04:26 +0500
-Subject: [PATCH 135/167] Grow: a late reshape manager leaves an array
+Subject: [PATCH 135/178] Grow: a late reshape manager leaves an array
  assembled again alone
 
 The child of --grow that manages a reshape may get to the array long
@@ -49,10 +49,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  3 files changed, 172 insertions(+), 3 deletions(-)
 
 diff --git a/Grow.c b/Grow.c
-index f9c7a821..2993cdb8 100644
+index b603ad2f..ceb10aa1 100644
 --- a/Grow.c
 +++ b/Grow.c
-@@ -3461,6 +3461,53 @@ static bool reshape_is_complete(struct mdinfo *info)
+@@ -3429,6 +3429,53 @@ static bool reshape_is_complete(struct mdinfo *info)
  	return str_is_none(buf);
  }
  
@@ -106,7 +106,7 @@ index f9c7a821..2993cdb8 100644
  static int reshape_array(char *container, int fd, char *devname,
  			 struct supertype *st, struct mdinfo *info,
  			 int force, struct mddev_dev *devlist,
-@@ -3902,9 +3949,17 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3870,9 +3917,17 @@ static int reshape_array(char *container, int fd, char *devname,
  			map_fork();
  			break;
  		}
@@ -125,7 +125,7 @@ index f9c7a821..2993cdb8 100644
  		if (fd >= 0)
  			impose_level(fd, info->new_level, devname, verbose);
  		return 0;
-@@ -4037,6 +4092,11 @@ started:
+@@ -4005,6 +4060,11 @@ started:
  		return 0;
  	}
  
@@ -137,7 +137,7 @@ index f9c7a821..2993cdb8 100644
  	/* Close unused file descriptor in the forked process */
  	close_fd(&fd);
  
-@@ -4089,7 +4149,10 @@ started:
+@@ -4052,7 +4112,10 @@ started:
  
  	if (check_env("MDADM_GROW_VERIFY"))
  		fd = open(devname, O_RDONLY | O_DIRECT);
@@ -149,7 +149,7 @@ index f9c7a821..2993cdb8 100644
  		/* metadata handler takes it from here */
  		done = st->ss->manage_reshape(
  			fd, sra, &reshape, st, blocks,
-@@ -4120,6 +4183,8 @@ started:
+@@ -4083,6 +4146,8 @@ started:
  		unlink(backup_file);
  	}
  	if (!done) {
@@ -158,7 +158,7 @@ index f9c7a821..2993cdb8 100644
  		abort_reshape(sra);
  		goto out;
  	}
-@@ -4135,6 +4200,8 @@ started:
+@@ -4098,6 +4163,8 @@ started:
  		exit(0);
  	}
  	wait_reshape(sra);
@@ -167,7 +167,7 @@ index f9c7a821..2993cdb8 100644
  
  	if (st->ss->external) {
  		/* Re-load the metadata as much could have changed */
-@@ -4166,12 +4233,21 @@ started:
+@@ -4129,12 +4196,21 @@ started:
  			st->update_tail = NULL;
  	}
  out:
@@ -189,7 +189,7 @@ index f9c7a821..2993cdb8 100644
  release:
  	if (backup_created && !reshape_started) {
  		close_fd(backup_fdp);
-@@ -4205,9 +4281,10 @@ int reshape_container(char *container, char *devname,
+@@ -4168,9 +4244,10 @@ int reshape_container(char *container, char *devname,
  		      struct context *c,
  		      int forked, int restart)
  {
@@ -201,7 +201,7 @@ index f9c7a821..2993cdb8 100644
  
  	/* component_size is not meaningful for a container */
  	if (!restart && reshape_super_non_size(st, devname, info, c)) {
-@@ -4221,10 +4298,22 @@ int reshape_container(char *container, char *devname,
+@@ -4184,10 +4261,22 @@ int reshape_container(char *container, char *devname,
  	 */
  	ping_monitor(container);
  
@@ -224,7 +224,7 @@ index f9c7a821..2993cdb8 100644
  		unfreeze(st);
  		return 1;
  	case MDADM_STATUS_FORKED: /* child */
-@@ -4232,6 +4321,7 @@ int reshape_container(char *container, char *devname,
+@@ -4195,6 +4284,7 @@ int reshape_container(char *container, char *devname,
  		map_fork();
  		break;
  	case MDADM_STATUS_SUCCESS: /* parent */
@@ -232,7 +232,7 @@ index f9c7a821..2993cdb8 100644
  		printf("%s: multi-array reshape continues in background\n", Name);
  		return 0;
  	}
-@@ -4260,6 +4350,13 @@ int reshape_container(char *container, char *devname,
+@@ -4223,6 +4313,13 @@ int reshape_container(char *container, char *devname,
  		dev_t devid;
  
  		sysfs_free(cc);
@@ -246,7 +246,7 @@ index f9c7a821..2993cdb8 100644
  
  		cc = st->ss->container_content(st, NULL);
  
-@@ -4353,6 +4450,7 @@ int reshape_container(char *container, char *devname,
+@@ -4316,6 +4413,7 @@ int reshape_container(char *container, char *devname,
  	}
  	if (!rv)
  		unfreeze(st);
@@ -255,7 +255,7 @@ index f9c7a821..2993cdb8 100644
  	exit(0);
  }
 diff --git a/mdadm.h b/mdadm.h
-index eb3cc22f..4c408be0 100644
+index d3a43c88..54aabaa9 100644
 --- a/mdadm.h
 +++ b/mdadm.h
 @@ -758,6 +758,9 @@ extern int sysfs_uevent(struct mdinfo *sra, char *event);
@@ -277,7 +277,7 @@ index eb3cc22f..4c408be0 100644
  
  /**
 diff --git a/sysfs.c b/sysfs.c
-index 53cdb334..43a3ce2d 100644
+index 4ecfdae7..b2911ff8 100644
 --- a/sysfs.c
 +++ b/sysfs.c
 @@ -850,6 +850,73 @@ int sysfs_get_fd(struct mdinfo *sra, struct mdinfo *dev,

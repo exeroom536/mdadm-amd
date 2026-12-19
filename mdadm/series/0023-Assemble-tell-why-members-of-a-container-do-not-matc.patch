@@ -1,7 +1,7 @@
-From ccb5f4d65a54271ae10440ff6acd7451ad8c484a Mon Sep 17 00:00:00 2001
+From 80057a195cacb0c8b3cabd67cad4766e6164a783 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:50 +0500
-Subject: [PATCH 023/167] Assemble: tell why members of a container do not
+Subject: [PATCH 023/178] Assemble: tell why members of a container do not
  match only if none does
 
 Assembling an array of a container by --uuid or --name with the
@@ -30,7 +30,7 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  1 file changed, 20 insertions(+), 7 deletions(-)
 
 diff --git a/Assemble.c b/Assemble.c
-index abaaeb56..8d062daa 100644
+index 8cec2c4f..4665cd7b 100644
 --- a/Assemble.c
 +++ b/Assemble.c
 @@ -351,6 +351,9 @@ static int select_devices(struct mddev_dev *devlist,

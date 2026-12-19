@@ -1,7 +1,7 @@
-From b7be8951765efa7d97930b5e2aeab58c6c2fb022 Mon Sep 17 00:00:00 2001
+From 563db2921ae5256cf9cd7e323bff22463e76deb3 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 15:06:02 +0500
-Subject: [PATCH 066/167] super-amd: --add takes a blank disk the configuration
+Subject: [PATCH 066/178] super-amd: --add takes a blank disk the configuration
  has as a non-RAID one
 
 The AMD driver for Windows (rcraid.sys 9.3.3.218) records every disk
@@ -32,14 +32,14 @@ backup GPT left there would bring a partition table back.
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- mdadm.8.in  |   9 ++++
- super-amd.c | 136 ++++++++++++++++++++++++++++++++++------------------
+ man/mdadm.8.in |   9 ++++
+ super-amd.c    | 136 ++++++++++++++++++++++++++++++++-----------------
  2 files changed, 98 insertions(+), 47 deletions(-)
 
-diff --git a/mdadm.8.in b/mdadm.8.in
-index 749ee721..eaf15b74 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index 9a383c97..b4bfd8d4 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
 @@ -447,6 +447,15 @@ becomes an AMD global hot spare, as with the firmware menu's Assign Global
  Hot Spare.  mdmon records the new disk, so it must be running for the
  container: it is started with a RAID1, RAID10, RAID5 or RAIDABLE volume,

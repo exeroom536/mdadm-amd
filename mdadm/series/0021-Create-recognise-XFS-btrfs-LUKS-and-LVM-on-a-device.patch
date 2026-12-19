@@ -1,7 +1,7 @@
-From ef6a1d14f7ff44235aa0062e61f57b3f7253563e Mon Sep 17 00:00:00 2001
+From 002500ca8a81f6a280ec398fbb92493ed490cd33 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:38 +0500
-Subject: [PATCH 021/167] Create: recognise XFS, btrfs, LUKS and LVM on a
+Subject: [PATCH 021/178] Create: recognise XFS, btrfs, LUKS and LVM on a
  device
 
 Create warns about an ext2/3/4 or reiserfs file system on a device it is
@@ -24,7 +24,7 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  3 files changed, 49 insertions(+)
 
 diff --git a/Create.c b/Create.c
-index 1d16b98e..ab1ba6e0 100644
+index 37c2b976..8badf03f 100644
 --- a/Create.c
 +++ b/Create.c
 @@ -904,6 +904,7 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,
@@ -36,7 +36,7 @@ index 1d16b98e..ab1ba6e0 100644
  			if (own_partition_table(st, fd)) {
  				/* the metadata's own partition */
 diff --git a/mdadm.h b/mdadm.h
-index b88e80fe..66856b53 100644
+index a05ac816..6ab05f1f 100644
 --- a/mdadm.h
 +++ b/mdadm.h
 @@ -1544,6 +1544,7 @@ extern int parse_num(int *dest, const char *num);
@@ -48,7 +48,7 @@ index b88e80fe..66856b53 100644
  extern int check_partitions(int fd, char *dname,
  			    unsigned long long freesize,
 diff --git a/util.c b/util.c
-index 88199a65..13f60a5b 100644
+index 1a2f1161..df599076 100644
 --- a/util.c
 +++ b/util.c
 @@ -663,6 +663,53 @@ int check_reiser(int fd, char *name)

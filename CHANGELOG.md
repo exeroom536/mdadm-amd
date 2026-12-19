@@ -1,5 +1,105 @@
 # Changes
 
+## 1.6.7 — 2026-12-19
+
+Where each change was tried: [VM] the test suites in a VM on loop devices (Linux 6.12 and 7.3); [Q] a VM with
+AMD's own UEFI RAID driver (RAIDCoreDxe 9.3.3-00277, its BIOS menu); [W] AMD's Windows driver 9.3.3.218 in a VM;
+[R] AMD's Linux driver (rcraid 9.3.3-00302) in a VM; [HW] real hardware (MSI X870E, BIOS 1.A93, the Windows driver
+9.3.3.218, Linux 7.3.7, 7.3.9 and 6.18.68 LTS, packages of 1.6.7 and of its release candidate). On real hardware:
+the stripe size change fix, `--assemble --force` and the end of a RAID0 → RAID10 with no new mirror in service
+(below, and **Checked**); the other changes were not tried there.
+
+**Update from 1.6.6.** **`mdmon` could hang when a member failed during `--replace`.** If a member of a RAID5 failed
+while another member was being replaced, 1.6.6 `mdmon` froze md and waited for the copy to stop, but the RAID5 copy
+waits for `mdmon` to record the failure first: `mdmon` hung for good, and so did every write to the volume. A RAID10
+hung the same way when the failure was a real write error on the disk. The fix for a second failure during
+`--replace` in 1.6.6 brought it; 1.6.5 does not have it (by the code). In the tests it hung 2 times in 21 with the copy slowed
+down, and every time (10 of 10, Linux 6.12 and 7.3) with the copy at full speed, as a real `--replace` runs; with
+1.6.7 0 of 20 on each, and the RAID10 with a write error 0 of 14 (12 of 12 hung with 1.6.6) [VM]. The data stay
+whole. If it happens with 1.6.6 (`mdmon` in state D, the array `write-pending`, a member `faulty,blocked`):
+`echo active > /sys/block/mdX/md/array_state` lets md and `mdmon` go on [VM].
+
+**Fixed.**
+- **A RAID0 stripe size change that the AMD driver took over failed** (the known issue of 1.6.6). The cause is the
+  AMD driver's cache - write back and read-ahead alike: it is not made for a layout with another stripe size
+  (AMD's own tools never change it), and it hangs or fails reads and writes of the part already moved. Now `mdmon`
+  records the new layout of a stripe size change without the AMD driver's cache until the change ends, keeps the
+  volume's setting and gives it back at the end; also for a change recorded by an older mdadm, once all its disks
+  are there, and on `--update-subarray`. Without it: Windows failed or hung 3 of 3 (write back) and 3 of 4
+  (read-ahead only), AMD's Linux driver 3 of 3 each; with it: Windows 4 of 4 (RAID0), 1 of 1 (RAID5), AMD's Linux
+  driver 3 of 3 [W, R, VM]. On real hardware, with 1.6.6 the Windows driver failed a change started by Linux
+  again, 4 s into a write (as on 3 December); with 1.6.7 it took 20 GiB written to and read back from a RAID0
+  midway through the change, every sector right, Linux finished it and the volume had its cache setting back [HW];
+  slowly, though: some 2 MB/s, the Windows driver moving the data at the same time and the new layout without its
+  cache. RAID5 and RAID10 stripe size changes failed the same way under the AMD driver (one try
+  each); a change of the number of disks alone did not (one try started by Linux, one by the AMD driver) [W]. A change the Windows driver finishes leaves the volume
+  without the cache: set it again with `--update-subarray` (`mdadm(8)`) [W].
+- **`--assemble --force` takes back a migration the AMD driver failed.** A volume whose migration (one md runs:
+  stripe size, more disks, RAID0 → RAID10, growth in place, RAIDABLE → RAID1) the AMD driver gave up midway, its
+  members out of service while their disks are fine, did not start, and `--force` did not take it. Now mdadm says
+  so, and `mdadm -A --force` puts its members back in both layouts, records the migration as mdadm records its own,
+  and md goes on with it from AMD's log; the new mirrors of a RAID0 → RAID10 stay out of service. Tried with the
+  metadata of such a failure on real hardware (Windows driver 9.3.3.218, 3 December), a RAID0, a RAID5 3 → 4 and a
+  RAID0 → RAID10 [VM]; the BIOS reads the result and rewrites nothing [Q]. On real hardware, the RAID0 stripe size
+  change the Windows driver failed with 1.6.6 (above): `mdadm -A --force` put its three members back, md went on
+  from 29.4 % and ended it, all 60 GiB as written [HW]. That Windows goes on with it: not tried.
+- **RAID0 → RAID10 with no new mirror in service never ended** (reproduced with 1.6.6; the same code since 1.4): md ran the RAID10 degraded, the
+  configuration kept both layouts and no spare was taken for the mirrors. Now `mdmon` ends it at once, as the AMD
+  driver does: the volume is a RAID10, Critical, and the mirrors are rebuilt as any member out of service, onto a
+  disk back or a spare [VM]; the BIOS shows it Critical and rewrites nothing [Q]. On real hardware the BIOS menu
+  showed it a RAID10, Critical; the Windows driver 9.3.3.218 read it right and rebuilt both mirrors onto their
+  disks by itself, and Linux then found the copies right (md check, 0 mismatches) [HW].
+- **Two members failing at once could leave a failed disk in md, or no spare taken.** If a second disk failed while
+  `mdmon` was removing the first one from md (a few ms), `mdmon` forgot to remove the second, or removed it but did
+  not look for a spare afterwards: the volume ran degraded with a spare in the container until the next event (a
+  reboot, another disk). This is in the common code of `mdmon` (upstream mdadm, IMSM too); seen with a RAID0 →
+  RAID10 losing both new mirrors, about 1 run in 8 [VM].
+- **A spare that missed configurations was not taken at assembly.** A spare whose disk had an older configuration is
+  brought up to date by `mdmon` once it is idle; if a degraded volume had looked for a spare before that (the disks
+  coming one by one), it ran degraded with the spare there until the next event. Now the volume looks again. Seen
+  now and then with a RAID0 → RAID10 recorded with both new mirrors failed [VM]; other degraded volumes take
+  the same path (by the code).
+- **`--examine` showed the progress of an AMD transform in thousandths of a per cent** ("29297%" for 29.297 %):
+  it shows per cent now ("29.297%"). Seen on real hardware; the fix tried on the metadata from there [VM].
+
+**Known issues.**
+- **RAID10: a second failure right after a `--replace` ends.** If the other member of the pair fails within some
+  20 ms of the end of a replacement (before md drops the member replaced), the kernel stops the array (`MD_BROKEN`,
+  writes fail until it is restarted). This is the kernel's raid10, with or without `mdmon` [VM].
+- **RAIDABLE → RAID1 that the AMD driver left with its new mirror out of service** is not assembled ("a migration is
+  in progress") until the AMD driver ends it (by the code).
+- Otherwise as in 1.6.6, without its known issue on stripe size changes (fixed above).
+
+**Packaging.**
+- `md-bitmap-ext-dkms` covers Linux 6.18.67, 6.18.68, 7.3.8 and 7.3.9 too: their `drivers/md` files are those of
+  6.18.65 and 7.3.6. The package of 1.6.6 built nothing for them, and volumes ran without the md bitmap. Its bases now
+  cover 6.18.57 to 6.18.68 and 7.3.0 to 7.3.9. On real hardware DKMS built it for 7.3.9 and 6.18.68, and on both
+  it loads and the volumes assemble [HW].
+- The patch and the series apply to upstream mdadm `58489627` (mdadm-4.6-181, 16 December 2026) instead of
+  `2a52d0ba`. Upstream moved its manual pages into `man/` and dropped its checks for kernels before 3.10, which
+  three of the series' `Grow.c` changes sat next to; the AMD handler is the same. `make install` installs the same
+  files. The package gives mdadm `4.6.r181.g58489627` (`provides=mdadm`).
+
+**Tests.** In a VM (Debian 13, kernels 6.12 and 7.3.4, the emulated AMD controllers): the test suite, 1209
+checks in 118 stages, all pass (on Linux 6.12; the two stages that need md-linear on 7.3.4). The project's larger set, with a stage for each fix of 1.6.7 (105 to
+107): 1228 checks, all pass, on the code before the `--examine` fix; with it, the stages that read `--examine`
+and 105 to 107 again: 155 checks, all pass on each kernel. The stage of `--replace` races 20 times in a row on
+6.12 and stage 107 (two failures at once) 20 times on 6.12 and 7.3.4: no hang, all pass. mdadm's own test suite:
+69 pass, 0 fail, 1 skipped. Each patch of the series builds with gcc and clang without new warnings.
+
+**Checked.**
+- On real hardware (MSI X870E, BIOS 1.A93, kernel 7.3.7): a RAID0 stripe size change that the Windows driver
+  9.3.3.218 failed with 1.6.6, taken back by `--assemble --force` of 1.6.7, and the same change gone on with by the
+  Windows driver with 1.6.7 while written to (see Fixed); the `md-bitmap-ext-dkms` module of 1.6.7 on 7.3.9. Each
+  once.
+- On real hardware with the 1.6.7 packages (kernels 7.3.9 and 6.18.68 LTS): a RAID0 stripe size change, 64 → 256
+  KiB, finished by Linux, then the BIOS menu (Normal, 256 KB, the cache setting back) and Windows reading all of
+  it right; a RAID0 → RAID10 stopped midway and run with no new mirror: it ended as a RAID10, Critical, the BIOS
+  showed it so, Windows read it right and rebuilt the mirrors itself, and md found the copies right. Each once.
+- Not tried: the Windows driver going on with a migration that `--assemble --force` took back; the other fixes of
+  1.6.7 on real hardware (a failure during `--replace` needs a fifth test disk); md rebuilding the mirrors of such a
+  RAID10 on real hardware (Windows did it first).
+
 ## 1.6.6 — 2026-12-03
 
 **Update from 1.6.5.** 1.6.5 has five bugs that, after rare sequences of events, read old data, lose writes or

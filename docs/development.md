@@ -5,12 +5,12 @@
 | Path | What |
 |---|---|
 | `mdadm/super-amd.c` | the metadata handler |
-| `mdadm/mdadm-amd.patch` | the whole change to upstream mdadm (`super-amd.c` and small changes of common code), against mdadm `2a52d0ba` ([md-raid-utilities/mdadm](https://github.com/md-raid-utilities/mdadm)) |
+| `mdadm/mdadm-amd.patch` | the whole change to upstream mdadm (`super-amd.c` and small changes of common code), against mdadm `58489627` ([md-raid-utilities/mdadm](https://github.com/md-raid-utilities/mdadm)) |
 | `mdadm/series/` | the same change as a series of patches, as it would go upstream ([below](#the-patch-series)) |
-| `mdadm/upstream/` | fixes of upstream mdadm on their own, one per patch, against `2a52d0ba` |
+| `mdadm/upstream/` | fixes of upstream mdadm on their own, one per patch, against `58489627` |
 | `packaging/arch/` | Arch Linux: one PKGBUILD for `mdadm-amd` (replaces `mdadm`; udev rule, mkinitcpio hooks) and the optional `md-bitmap-ext-dkms` |
 | `packaging/dracut/` | dracut module `90amdraid` |
-| `packaging/dkms/` | DKMS sources of `md_mod` with the md bitmap fix, for Linux 6.18.57–6.18.66 and 7.3.0–7.3.7, `install.sh`, which installs them on distributions without the Arch package, and `md-bases.sh`, which tells the stable releases that share these files |
+| `packaging/dkms/` | DKMS sources of `md_mod` with the md bitmap fix, for Linux 6.18.57–6.18.68 and 7.3.0–7.3.9, `install.sh`, which installs them on distributions without the Arch package, and `md-bases.sh`, which tells the stable releases that share these files |
 | `kernel/` | the md fix for the write-intent bitmap of external metadata (Intel IMSM too) on kernels 6.18 and later: two patches |
 | `kernel/blk-discard/` | a block layer fix: `discard_max_bytes` can be set again after it was set to 0 (kernels from 6.17, 6.12.42 on); for mainline, 7.3.1 and 6.12 |
 | `util-linux/` | an optional libblkid prober: `blkid` and udev then see the disks as `amd_raid_member` |
@@ -21,7 +21,7 @@
 
 ## The patch series
 
-`mdadm/series/` has 167 patches; each builds on its own with gcc and clang without new warnings, and together they
+`mdadm/series/` has 178 patches; each builds on its own with gcc and clang without new warnings, and together they
 give the tree of `mdadm-amd.patch`.
 
 - **1–40 change common mdadm code**, one change each.
@@ -92,6 +92,13 @@ give the tree of `mdadm-amd.patch`.
   - The handler: a member failing during `--replace` (162), what the AMD driver moved of a RAID0 stripe size
     change put back before md goes on (163, 164), a failed new mirror no target of a migration (166), and smaller
     fixes and cleanups (146, 149–151, 153, 156–160); `mdadm(8)` on the write cache of a label (167).
+- **168–178 came with 1.6.7**: `--assemble --force` of a migration the AMD driver failed
+  (168, 169; `mdadm(8)` 170); no AMD driver cache in the layout a stripe size change makes until it ends (171; `mdadm(8)`
+  172); RAID0 → RAID10 with no new mirror in service ended at once (173, 174); no freeze of md from mdmon's monitor
+  when a member fails during `--replace` (175); in common code, mdmon's manager no longer forgetting to remove a
+  failed disk the monitor marked while it removed another, nor looking for a spare too early (176, an upstream bug);
+  the handler asking for a spare once a disk has caught up with the live configuration (177); `-E` showing the AMD
+  transform progress in per cent, not in thousandths of one (178).
 
 `mdadm/upstream/` has the upstream fixes as stand-alone patches: `sha1.c` computing a wrong hash on big-endian
 hosts and the 0.90 homehost match that depends on it, the mdmon use-after-free (patch 4 of the series), and the
@@ -102,7 +109,7 @@ bitmap question for containers (patch 5).
 Build as in [install.md](install.md#building-mdadm-from-source). With the patch applied, upstream's own test suite
 runs as usual (`./test`); it needs devices of 1 GiB or more.
 
-The test suite of this project is in [tests/](../tests/README.md): 1189 checks on loop devices, with the metadata of
+The test suite of this project is in [tests/](../tests/README.md): 1209 checks on loop devices, with the metadata of
 real disks and of the emulated board as fixtures; `sudo tests/run.sh /path/to/upstream-mdadm` runs it in about 110
 minutes. Metadata dumps from other boards help most —
 `tools/amdraid_dump.py <disk> --brief --ring`, or the first 12 MiB of a member

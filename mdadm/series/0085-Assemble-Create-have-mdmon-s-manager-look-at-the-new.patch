@@ -1,7 +1,7 @@
-From 06197be6d6b79fc9a4d1729806eca8db1cc01427 Mon Sep 17 00:00:00 2001
+From 83aaaae18349173efc93d8756dd40b7c2e2e058f Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 00:03:20 +0500
-Subject: [PATCH 085/167] Assemble, Create: have mdmon's manager look at the
+Subject: [PATCH 085/178] Assemble, Create: have mdmon's manager look at the
  new array before the ping
 
 mdmon_take_array() and Create() hold O_EXCL on the container over the
@@ -35,10 +35,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  2 files changed, 8 insertions(+), 2 deletions(-)
 
 diff --git a/Assemble.c b/Assemble.c
-index d70727a2..0e5968a8 100644
+index ba1d8d7b..167f187f 100644
 --- a/Assemble.c
 +++ b/Assemble.c
-@@ -2011,6 +2011,11 @@ free_st:
+@@ -2004,6 +2004,11 @@ free_st:
   * started, on its first pass.  Drop O_EXCL before start_mdmon(): should
   * "systemctl restart" stop an mdmon that was coming up without its pid
   * file yet, that one leaves on SIGTERM only with O_EXCL on the container.
@@ -50,7 +50,7 @@ index d70727a2..0e5968a8 100644
   */
  static void mdmon_take_array(char *container_devnm)
  {
-@@ -2022,7 +2027,7 @@ static void mdmon_take_array(char *container_devnm)
+@@ -2015,7 +2020,7 @@ static void mdmon_take_array(char *container_devnm)
  		    !check_env("MDADM_NO_MDMON"))
  			wait_for_mdmon_control_socket(container_devnm);
  	}
@@ -60,7 +60,7 @@ index d70727a2..0e5968a8 100644
  }
  
 diff --git a/Create.c b/Create.c
-index 20f6f703..6056c875 100644
+index 68179f99..021ac452 100644
 --- a/Create.c
 +++ b/Create.c
 @@ -1368,7 +1368,8 @@ int Create(struct supertype *st, struct mddev_ident *ident, int subdevs,

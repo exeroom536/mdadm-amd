@@ -1,7 +1,7 @@
-From 5e7bd5f0d0e0877f7bb8c691eec3426a0acf64a4 Mon Sep 17 00:00:00 2001
+From e92975a4f54716172a28231b98cbb85337fc04a8 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:44 +0500
-Subject: [PATCH 022/167] Manage: let metadata give a member array spares of
+Subject: [PATCH 022/178] Manage: let metadata give a member array spares of
  its own
 
 Spares of an external container are the container's, for any of its
@@ -24,10 +24,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  2 files changed, 39 insertions(+), 2 deletions(-)
 
 diff --git a/Manage.c b/Manage.c
-index 5e208cf7..c073742d 100644
+index c61637f9..99f4237c 100644
 --- a/Manage.c
 +++ b/Manage.c
-@@ -1618,6 +1618,15 @@ int Manage_subdevs(char *devname, int fd,
+@@ -1616,6 +1616,15 @@ int Manage_subdevs(char *devname, int fd,
  		case 'F': /* --re-add faulty  */
  		case 'c': /* --cluster-confirm */
  			/* add the device */
@@ -43,7 +43,7 @@ index 5e208cf7..c073742d 100644
  			if (subarray) {
  				pr_err("Cannot add disks to a \'member\' array, perform this operation on the parent container\n");
  				goto abort;
-@@ -1670,12 +1679,24 @@ int Manage_subdevs(char *devname, int fd,
+@@ -1668,12 +1677,24 @@ int Manage_subdevs(char *devname, int fd,
  
  		case 'r':
  			/* hot remove */
@@ -71,7 +71,7 @@ index 5e208cf7..c073742d 100644
  
  			if (rv < 0)
 diff --git a/mdadm.h b/mdadm.h
-index 66856b53..46044454 100644
+index 6ab05f1f..dc9e442a 100644
 --- a/mdadm.h
 +++ b/mdadm.h
 @@ -1173,6 +1173,22 @@ extern struct superswitch {

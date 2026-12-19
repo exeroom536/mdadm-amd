@@ -1,7 +1,7 @@
-From 4826242b6cb85d7bb89ec923607346db3f931bf6 Mon Sep 17 00:00:00 2001
+From 16df21707bb13125f40859e1d8daceb6f7f8e66d Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 08:00:27 +0500
-Subject: [PATCH 111/167] super-amd: replace a member onto a spare (mdadm
+Subject: [PATCH 111/178] super-amd: replace a member onto a spare (mdadm
  --replace), as a rebuild
 
 mdadm <volume> --replace <member> for a RAID1, RAID10 or RAID5 volume:
@@ -37,15 +37,15 @@ spare with room, mdmon not running.
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- mdadm.8.in  |  12 +++
- super-amd.c | 292 ++++++++++++++++++++++++++++++++++++++++++++++++++--
+ man/mdadm.8.in |  12 ++
+ super-amd.c    | 292 +++++++++++++++++++++++++++++++++++++++++++++++--
  2 files changed, 297 insertions(+), 7 deletions(-)
 
-diff --git a/mdadm.8.in b/mdadm.8.in
-index a546169d..d10b7aa5 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
-@@ -1665,6 +1665,18 @@ This is similar to marking a device as faulty, but the device remains
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index cf958e87..648fa9b2 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
+@@ -1667,6 +1667,18 @@ This is similar to marking a device as faulty, but the device remains
  in service during the recovery process to increase resilience against
  multiple failures.  When the replacement process finishes, the
  replaced device will be marked as faulty.

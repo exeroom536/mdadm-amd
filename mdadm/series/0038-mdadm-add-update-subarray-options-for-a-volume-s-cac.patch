@@ -1,7 +1,7 @@
-From 80e40d494e02a3f2828f2a6170f1ca25aea74b2f Mon Sep 17 00:00:00 2001
+From ba061d6cc52e3888fe97870663dd36d9f672e3d5 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:25 +0500
-Subject: [PATCH 038/167] mdadm: add --update-subarray options for a volume's
+Subject: [PATCH 038/178] mdadm: add --update-subarray options for a volume's
  cache policy
 
 AMD RAIDXpert2 keeps a cache policy in each volume's metadata: read
@@ -24,10 +24,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  3 files changed, 13 insertions(+), 1 deletion(-)
 
 diff --git a/Manage.c b/Manage.c
-index c073742d..ae1c72c6 100644
+index 99f4237c..d1e47605 100644
 --- a/Manage.c
 +++ b/Manage.c
-@@ -1797,7 +1797,11 @@ int Update_subarray(char *dev, char *subarray, enum update_opt update,
+@@ -1795,7 +1795,11 @@ int Update_subarray(char *dev, char *subarray, enum update_opt update,
  	int fd, rv = 2;
  	struct mdinfo *info = NULL;
  	char *update_verb = map_num(update_options, update);
@@ -56,7 +56,7 @@ index 2181b4ac..2db5a8e0 100644
  	{ "super-minor", UOPT_SUPER_MINOR },
  	{ "summaries", UOPT_SUMMARIES },
 diff --git a/mdadm.h b/mdadm.h
-index 4bd0867d..672418c8 100644
+index 91536153..33981e2e 100644
 --- a/mdadm.h
 +++ b/mdadm.h
 @@ -499,6 +499,10 @@ enum update_opt {

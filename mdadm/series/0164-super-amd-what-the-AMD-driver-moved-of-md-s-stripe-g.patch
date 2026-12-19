@@ -1,7 +1,7 @@
-From 8024881c4b3a27906973d3fbc3842da7af75f38e Mon Sep 17 00:00:00 2001
+From 1ce5265fe346165b900bde1d87b42dd1198dd013 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 15:10:58 +0500
-Subject: [PATCH 164/167] super-amd: what the AMD driver moved of md's stripe
+Subject: [PATCH 164/178] super-amd: what the AMD driver moved of md's stripe
  goes back where it was
 
 The AMD driver goes on with a migration of a RAID0 to another chunk in

@@ -1,7 +1,7 @@
-From 903e17a48a28bb1ed69945935b3c6f9e6dc80f4d Mon Sep 17 00:00:00 2001
+From eb25fe47c1bf828e4e935337b075997a1d20e6ed Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 02:31:57 +0500
-Subject: [PATCH 105/167] Assemble: let --force reach the metadata handler of a
+Subject: [PATCH 105/178] Assemble: let --force reach the metadata handler of a
  container member
 
 The member arrays of a container are taken from container_content(),
@@ -23,7 +23,7 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  2 files changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/Assemble.c b/Assemble.c
-index b9c8d6f7..d34ebe64 100644
+index ab16bb76..74d10ded 100644
 --- a/Assemble.c
 +++ b/Assemble.c
 @@ -390,6 +390,7 @@ static int select_devices(struct mddev_dev *devlist,
@@ -35,7 +35,7 @@ index b9c8d6f7..d34ebe64 100644
  			for (content = members; content; content = content->next) {
  
 diff --git a/mdadm.h b/mdadm.h
-index 4d69327c..0e9dd845 100644
+index 0ed40c86..d29b78d3 100644
 --- a/mdadm.h
 +++ b/mdadm.h
 @@ -1349,7 +1349,10 @@ struct supertype {

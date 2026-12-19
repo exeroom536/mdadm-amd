@@ -1,0 +1,39 @@
+From b781f372b28640e1f3abc4ce3050969ce2e36e9a Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 00:22:40 +0500
+Subject: [PATCH 178/178] super-amd: -E shows the AMD transform progress in per
+ cent
+
+TransformPercentDone counts thousandths of a per cent (100000 is all of
+it, AMD_PERCENT_DONE), but -E printed it as whole per cent: a stripe
+change the AMD driver had taken to 29.297 % showed as "29297%" (seen on
+hardware, 18.12).
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 89d0b520..a4cfed17 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -7191,11 +7191,13 @@ static void amd_print_volume(struct amd_super *super, int vol)
+ 	if (amd_vol_hidden(v))
+ 		printf("              Hidden : yes - not started (AMD gives the OS no disk of it)\n");
+ 	if (ld->transform_type || ld->last_operation)
+-		printf("           Transform : 0x%x, last 0x%x, state 0x%x, %u%%\n",
++		/* TransformPercentDone counts thousandths of a per cent */
++		printf("           Transform : 0x%x, last 0x%x, state 0x%x, %u.%03u%%\n",
+ 		       __le32_to_cpu(ld->transform_type),
+ 		       __le32_to_cpu(ld->last_operation),
+ 		       __le32_to_cpu(ld->transform_state),
+-		       __le32_to_cpu(ld->transform_percent));
++		       __le32_to_cpu(ld->transform_percent) / 1000,
++		       __le32_to_cpu(ld->transform_percent) % 1000);
+ 	if (amd_bitmap_read(super, v, NULL) == 0 && amd_shadow_dirty(super, v, &from))
+ 		printf("        mdmon bitmap : dirty from bit %u, the AMD bitmap cleared since: resync at assembly\n",
+ 		       from);
+-- 
+2.47.3
+

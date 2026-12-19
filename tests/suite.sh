@@ -3946,7 +3946,8 @@ sudo mkdir -p /run/udev/rules.d $SD
 sed -e "s|/usr/bin/mdadm|$MDADM_DIR/mdadm|g; s|/sbin/mdadm|$MDADM_DIR/mdadm|g" \
 	-e '/^SUBSYSTEM!="block"/a ENV{ID_VENDOR}!="LIO-ORG", GOTO="amd_raid_end"' "$AMD_RULE" | sudo tee $UR >/dev/null
 for u in mdmon@.service mdadm-last-resort@.service mdadm-last-resort@.timer; do
-	sed -e "s|BINDIR|$MDADM_DIR|g" systemd/$u | sudo tee $SD/$u >/dev/null
+	f=systemd/$u.in; [ -e $f ] || f=systemd/$u	# templates *.in with @BINDIR@ from mdadm 58489627
+	sed -e "s|@BINDIR@|$MDADM_DIR|g; s|BINDIR|$MDADM_DIR|g" $f | sudo tee $SD/$u >/dev/null
 done
 sudo systemctl daemon-reload; sudo udevadm control --reload
 sudo modprobe -a target_core_mod target_core_file tcm_loop
@@ -9096,14 +9097,19 @@ fi
 # (SIGSTOP), then the failure: the end of the replacement recorded, the spare in the slot. A failure in another column
 # of a RAID10: the replacement goes on. After each: a write, md -S of all, assembly (-I): the volume runs, the data
 # intact. Before 1.6.6: the volume OFFLINE in the metadata (the BIOS, Windows and assembly saw it dead), not
-# assembled after a stop.
+# assembled after a stop. (m) RAID5, the failure while the copy runs at full speed: mdmon of 1.6.6 froze md
+# (sync_action frozen) before recording the failure, and raid5 handles no stripe until it is recorded
+# (MD_SB_CHANGE_PENDING) - mdmon and md waited for each other for good (with the copy throttled to 3000 KB/s as in
+# (d), rarely; at full speed, nearly always). The end of a replacement while mdmon is stopped (c, f, i): the failure
+# once md has let go of the member replaced (until then raid10 does not count the replacement in _enough(): the
+# second of a pair failing, the kernel sets MD_BROKEN).
 if want 102; then
 cd "$MDADM_DIR"
 stopall
-# q102mk <level> <disks>: a container, a volume r102 (--assume-clean), a global spare (the last disk), random data in
-# the volume, their copy in $W
+# q102mk <level> <disks> [<member size>]: a container, a volume r102 (--assume-clean, 64M a member by default), a
+# global spare (the last disk), random data in the volume, their copy in $W
 q102mk() { qgmk q102 $(($2 + 1)) 1; $M -C /dev/md/amd102 -e amd -n $2 $(echo $QGL | cut -d' ' -f1-$2) --run >/dev/null 2>&1
-	CN=$(cont1); $M -C /dev/md/r102 -l$1 -n$2 -z 64M --assume-clean /dev/$CN --run >/dev/null 2>&1
+	CN=$(cont1); $M -C /dev/md/r102 -l$1 -n$2 -z ${3:-64M} --assume-clean /dev/$CN --run >/dev/null 2>&1
 	$M --add /dev/$CN $(qgl $2) >/dev/null 2>&1; R=$(qgmd r102); W=$WQ/q102/want
 	sudo dd if=/dev/urandom of=$W bs=1M count=$(( $(sudo blockdev --getsz /dev/$R) / 2048 )) status=none
 	sudo dd if=$W of=/dev/$R bs=1M oflag=direct status=none; }
@@ -9117,6 +9123,10 @@ q102slow() { echo $1 | sudo tee /proc/sys/dev/raid/speed_limit_max >/dev/null; }
 q102fail() { echo faulty | sudo tee /sys/block/$R/md/dev-$(basename $(qgl $1))/state >/dev/null; }
 q102insync() { grep -q in_sync /sys/block/$R/md/dev-$(basename $(qgl $1))/state 2>/dev/null; }
 q102rec() { grep -A2 "^$R " /proc/mdstat | grep -q recovery; }
+# q102out <n>: md has let go of member n (its disk in no slot); q102quarter: the copy past a quarter
+q102quarter() { local s=$(cat /sys/block/$R/md/sync_completed 2>/dev/null)
+	case "$s" in *" / "*) [ $(( ${s%% *} * 4 )) -ge ${s##* } ];; *) false;; esac; }
+q102out() { local s=/sys/block/$R/md/dev-$(basename $(qgl $1))/slot; [ ! -e $s ] || [ "$(cat $s 2>/dev/null)" = none ]; }
 q102write() { sudo dd if=/dev/urandom of=$WQ/q102/new bs=1M count=4 status=none
 	sudo dd if=$WQ/q102/new of=/dev/$R bs=1M seek=8 oflag=direct status=none
 	sudo dd if=$WQ/q102/new of=$W bs=1M seek=8 conv=notrunc status=none; }
@@ -9141,10 +9151,25 @@ q102end() { local tg=$1 rn=$4 fm=$5 EM ES
 	q102mk $2 $3; QN=$rn; EM=$(q102el $fm); ES=$(q102el $3); q102slow 3000
 	$M /dev/$R --replace $(qgl $rn) >/dev/null 2>&1; q102until 20 "[ \$(q102ld | wc -l) = 2 ]"
 	sudo pkill -STOP -x mdmon; q102slow 400000
-	q102until 60 "q102insync $3 && ! q102rec"; q102fail $fm; sleep 1; sudo pkill -CONT -x mdmon; sleep 3
+	q102until 60 "q102insync $3 && ! q102rec"; q102until 20 "q102out $rn"; q102fail $fm; sleep 1; sudo pkill -CONT -x mdmon; sleep 3
 	check "102 ($tg): RAID$2, md ended replacing member $rn while mdmon was stopped, then member $fm failed: the end recorded - the spare in slot $rn, $fm failed, CRITICAL; the data whole" "[ \$(q102ld | wc -l) = 1 ] && q102ld | grep -E ' st=201 tt=0 lo=5358 ts=a1a6 .* e$rn=$ES:[^ ]*:0( |$)' | grep -qE ' e$fm=$EM:[^ ]*:[0-9a-f]*10( |$)' && q102same"
 	q102asm
 	check "102 ($tg): ... written to, md -S, assembled: the volume runs, the data whole" "q102up && q102same"
+}
+# q102full: RAID5 3 x 448M (no more on a disk of 1G), member 2 replaced with no speed limit, member 0 failed at a
+# quarter of the copy. Not over in 20 s (the array write-pending, 0 faulty,blocked: mdmon in stop_sync_thread) -
+# unblocked (array_state=active), FAIL
+q102full() { local EN EM H=0
+	q102mk 5 3 448M; QN=2; EN=$(q102el 2); EM=$(q102el 0); q102slow 400000
+	$M /dev/$R --replace $(qgl 2) >/dev/null 2>&1
+	q102until 30 q102quarter
+	q102fail 0
+	q102until 20 "! { grep -q write-pending /sys/block/$R/md/array_state && grep -q blocked /sys/block/$R/md/dev-$(basename $(qgl 0))/state; }" ||
+		{ H=1; echo active | sudo tee /sys/block/$R/md/array_state >/dev/null; }
+	sleep 3
+	check "102 (m): RAID5, member 0 failed while md copies member 2 onto the spare at full speed: mdmon and md do not wait for each other (not write-pending 20 s on), the replacement dropped - member 2 in service, 0 failed, CRITICAL; the spare out of md; the data whole" "[ $H = 0 ] && q102ld | sed -n 1p | grep -E ' st=201 .* e2=$EN:[^ ]*:0( |$)' | grep -qE ' e0=$EM:[^ ]*:[0-9a-f]*10( |$)' && ! grep -A1 '^$R ' /proc/mdstat | grep -q '(R)' && q102same"
+	q102asm
+	check "102 (m): ... written to, md -S, assembled: the volume runs, the data whole" "q102up && q102same"
 }
 q102go a 1 2 1 0 start
 q102go b 1 2 1 0 mid
@@ -9152,6 +9177,7 @@ q102end c 1 2 1 0
 q102go d 5 3 2 0 start
 q102go e 5 3 1 2 mid
 q102end f 5 3 0 1
+q102full
 q102go g 10 4 1 0 start
 q102go h 10 4 0 1 mid
 q102end i 10 4 3 2

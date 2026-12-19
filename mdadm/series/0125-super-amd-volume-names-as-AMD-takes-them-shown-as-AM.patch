@@ -1,7 +1,7 @@
-From 76e4b68cff124023b5f4c28fe017feaf27b113c9 Mon Sep 17 00:00:00 2001
+From 8c96cacd29fbe0114b2032d1734a715d5ad234a3 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 13:04:31 +0500
-Subject: [PATCH 125/167] super-amd: volume names as AMD takes them, shown as
+Subject: [PATCH 125/178] super-amd: volume names as AMD takes them, shown as
  AMD has them
 
 A volume name from --create or --update=name is refused unless AMD would
@@ -23,14 +23,14 @@ and --detail of a volume shows it as "Name", as for 1.x superblocks.
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- mdadm.8.in  |  28 ++++++++++++-
- super-amd.c | 113 +++++++++++++++++++++++++++++++++++++++++++++-------
+ man/mdadm.8.in |  28 +++++++++++-
+ super-amd.c    | 113 +++++++++++++++++++++++++++++++++++++++++++------
  2 files changed, 126 insertions(+), 15 deletions(-)
 
-diff --git a/mdadm.8.in b/mdadm.8.in
-index 0056e0fc..f8b18e18 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index 279c0d52..e30a01ef 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
 @@ -581,6 +581,28 @@ A Legacy (non-RAID) record that the firmware menu broke, leaving that
  disk unbootable, is repaired with the next configuration mdadm or mdmon
  writes.
@@ -60,7 +60,7 @@ index 0056e0fc..f8b18e18 100644
  RAID1, RAID10 and RAID5 volumes can have an md write-intent bitmap, kept
  in the service area AMD leaves free on each member: give
  .B \-\-bitmap=internal
-@@ -2593,7 +2615,11 @@ and
+@@ -2604,7 +2626,11 @@ and
  The
  .B name
  option updates the subarray name in the metadata. It cannot be longer than

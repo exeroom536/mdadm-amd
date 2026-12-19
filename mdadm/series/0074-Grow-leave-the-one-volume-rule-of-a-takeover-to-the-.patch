@@ -1,7 +1,7 @@
-From 23253cb6e9b6b68b76d7e6e09a7499fe5d7af11f Mon Sep 17 00:00:00 2001
+From b03d54b3f8c87fd3507018c6047903caaa1374e5 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 05:12:09 +0500
-Subject: [PATCH 074/167] Grow: leave the one-volume rule of a takeover to the
+Subject: [PATCH 074/178] Grow: leave the one-volume rule of a takeover to the
  metadata
 
 remove_disks_for_takeover() refused a takeover of a member array whose
@@ -17,7 +17,7 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  1 file changed, 20 deletions(-)
 
 diff --git a/Grow.c b/Grow.c
-index 7357adb3..1622e4aa 100644
+index 94e2b1f2..bd8e9620 100644
 --- a/Grow.c
 +++ b/Grow.c
 @@ -1030,26 +1030,6 @@ int remove_disks_for_takeover(struct supertype *st,

@@ -1,7 +1,7 @@
-From 1bde9e2680d06a7b2e4c5db20bd3d4b52b2c065a Mon Sep 17 00:00:00 2001
+From 93eacd4dc98b3e19e12791b99008246f412213f6 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 14:10:03 +0500
-Subject: [PATCH 151/167] super-amd: --kill-subarray looks again under the map
+Subject: [PATCH 151/178] super-amd: --kill-subarray looks again under the map
  lock if the volume runs
 
 Kill_subarray() finds the volume stopped before kill_subarray_amd()

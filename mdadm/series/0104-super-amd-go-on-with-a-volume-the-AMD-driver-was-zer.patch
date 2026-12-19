@@ -1,7 +1,7 @@
-From 245a3864baeb5b82ba86c0f6ea87b3acf32b26db Mon Sep 17 00:00:00 2001
+From 66cc90b190d653d18540826c63177d4871701bcd Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 04:21:58 +0500
-Subject: [PATCH 104/167] super-amd: go on with a volume the AMD driver was
+Subject: [PATCH 104/178] super-amd: go on with a volume the AMD driver was
  zeroing
 
 rcadm -C -z has the AMD driver zero a new volume (CREATE_ZERO 0x535B),
@@ -27,14 +27,14 @@ not one hidden from the OS that mdadm does not start (amd_vol_hidden).
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- mdadm.8.in  |  5 ++++
- super-amd.c | 69 +++++++++++++++++++++++++++++++++++++++++++++++++----
+ man/mdadm.8.in |  5 ++++
+ super-amd.c    | 69 ++++++++++++++++++++++++++++++++++++++++++++++----
  2 files changed, 69 insertions(+), 5 deletions(-)
 
-diff --git a/mdadm.8.in b/mdadm.8.in
-index d26fd8c5..e4b6e12e 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index e78dab5e..d0c73984 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
 @@ -500,6 +500,11 @@ recorded as a volume to initialize, its members are zeroed on all disks at
  once (on an HDD, which cannot zero by itself, that takes as long as writing
  it whole), and mdmon then records it initialized.  Zeroing cut short (with

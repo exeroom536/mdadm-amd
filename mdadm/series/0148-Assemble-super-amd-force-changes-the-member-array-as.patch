@@ -1,7 +1,7 @@
-From 202099d56ea0fd38fd6b5c8a9e0a7b4c7ab9bb9c Mon Sep 17 00:00:00 2001
+From ae26b1a5a438739a2a4737e6250c1fc151e28e8f Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 14:08:17 +0500
-Subject: [PATCH 148/167] Assemble, super-amd: --force changes the member array
+Subject: [PATCH 148/178] Assemble, super-amd: --force changes the member array
  assembled only
 
 select_devices() set st->force before asking a container for all its
@@ -26,7 +26,7 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  2 files changed, 77 insertions(+), 63 deletions(-)
 
 diff --git a/Assemble.c b/Assemble.c
-index 6f08d86e..89d085cb 100644
+index 32245f2e..980a64c9 100644
 --- a/Assemble.c
 +++ b/Assemble.c
 @@ -197,6 +197,24 @@ static int ident_matches(struct mddev_ident *ident,

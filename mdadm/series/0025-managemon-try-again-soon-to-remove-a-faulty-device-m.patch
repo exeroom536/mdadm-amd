@@ -1,7 +1,7 @@
-From a2660af692abd659f508f760716a419dc22e4b4b Mon Sep 17 00:00:00 2001
+From 862615ad2d70cc1b5041519d21d207284d3d9170 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:52:54 +0500
-Subject: [PATCH 025/167] managemon: try again soon to remove a faulty device
+Subject: [PATCH 025/178] managemon: try again soon to remove a faulty device
  md refused
 
 A faulty member of an external-metadata array is removed by managemon
@@ -91,10 +91,10 @@ index 74aeb888..6ffec8ab 100644
  	} while(1);
  }
 diff --git a/mdstat.c b/mdstat.c
-index f7f89ea8..31c69ec8 100644
+index 8eebd7a0..06c19858 100644
 --- a/mdstat.c
 +++ b/mdstat.c
-@@ -410,7 +410,8 @@ int mdstat_wait(int seconds)
+@@ -363,7 +363,8 @@ int mdstat_wait(int seconds)
  	return select(maxfd + 1, NULL, NULL, &fds, &tm);
  }
  
@@ -104,7 +104,7 @@ index f7f89ea8..31c69ec8 100644
  {
  	fd_set fds, rfds;
  	int maxfd = 0;
-@@ -441,7 +442,7 @@ void mdstat_wait_fd(int fd, const sigset_t *sigmask)
+@@ -394,7 +395,7 @@ void mdstat_wait_fd(int fd, const sigset_t *sigmask)
  		maxfd = mdstat_fd;
  
  	pselect(maxfd + 1, &rfds, NULL, &fds,

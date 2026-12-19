@@ -1,7 +1,7 @@
-From 47ab366eae21ce0c48b75a26e3afc4da967f6894 Mon Sep 17 00:00:00 2001
+From 1637aa647b25b10e40c2070530875ceeade3b171 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Fri, 20 Nov 2026 12:55:12 +0500
-Subject: [PATCH 035/167] Grow, Assemble: hold and verify a reshape md runs
+Subject: [PATCH 035/178] Grow, Assemble: hold and verify a reshape md runs
  backwards where it is
 
 md reshapes an array backwards - from the end - with fewer data disks,
@@ -45,10 +45,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  3 files changed, 109 insertions(+), 28 deletions(-)
 
 diff --git a/Assemble.c b/Assemble.c
-index 100d49c2..d70727a2 100644
+index 0d04521e..ba1d8d7b 100644
 --- a/Assemble.c
 +++ b/Assemble.c
-@@ -2326,15 +2326,24 @@ int assemble_container_content(struct supertype *st, int mdfd,
+@@ -2319,15 +2319,24 @@ int assemble_container_content(struct supertype *st, int mdfd,
  		if (st->ss->external &&
  		    container_reshape_pending(st->container_devnm,
  					      content->sys_name)) {
@@ -80,7 +80,7 @@ index 100d49c2..d70727a2 100644
  			if (!err && c->verbose >= 0)
  				pr_err("%s: its reshape goes on after that of another array of the container\n",
 diff --git a/Grow.c b/Grow.c
-index 8272d6cd..54a2d786 100644
+index cbd18a48..8cee8f0d 100644
 --- a/Grow.c
 +++ b/Grow.c
 @@ -910,6 +910,55 @@ static int subarray_set_num(char *container, struct mdinfo *sra, char *name, int
@@ -171,7 +171,7 @@ index 8272d6cd..54a2d786 100644
  
  	if (!already_running)
  		sysfs_set_num(sra, NULL, "sync_min", sync_max_to_set);
-@@ -2501,20 +2549,39 @@ static int verify_reshape_position(struct mdinfo *info, int level)
+@@ -2469,20 +2517,39 @@ static int verify_reshape_position(struct mdinfo *info, int level)
  
  		dprintf("Read sync_max sysfs entry is: %s\n", buf);
  		if (!(ep == buf || (*ep != 0 && *ep != '\n' && *ep != ' '))) {
@@ -216,7 +216,7 @@ index 8272d6cd..54a2d786 100644
  				pr_err("Fatal error: array reshape was not properly frozen (expected reshape position is %llu, but reshape progress is %llu.\n",
  				       position, info->reshape_progress);
  				pr_err("Reassemble array to try to restore critical sector.\n");
-@@ -3029,10 +3096,12 @@ static int impose_reshape(struct mdinfo *sra,
+@@ -2997,10 +3064,12 @@ static int impose_reshape(struct mdinfo *sra,
  		sra->reshape_progress = info->reshape_progress;
  	} else {
  		sra->reshape_progress = 0;
@@ -232,7 +232,7 @@ index 8272d6cd..54a2d786 100644
  	}
  
  	md_get_array_info(fd, &array);
-@@ -3340,7 +3409,7 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3308,7 +3377,7 @@ static int reshape_array(char *container, int fd, char *devname,
  		/* Need 'sra' down at 'started:' */
  		sra = sysfs_read(fd, NULL,
  				 GET_COMPONENT|GET_DEVS|GET_OFFSET|GET_STATE|
@@ -241,7 +241,7 @@ index 8272d6cd..54a2d786 100644
  		if (!sra) {
  			pr_err("%s: Cannot get array details from sysfs\n",
  			       devname);
-@@ -3590,7 +3659,7 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3558,7 +3627,7 @@ static int reshape_array(char *container, int fd, char *devname,
  	}
  	sra = sysfs_read(fd, NULL,
  			 GET_COMPONENT|GET_DEVS|GET_OFFSET|GET_STATE|GET_CHUNK|
@@ -251,7 +251,7 @@ index 8272d6cd..54a2d786 100644
  		pr_err("%s: Cannot get array details from sysfs\n",
  			devname);
 diff --git a/mdadm.h b/mdadm.h
-index 3c7c8826..9e53aedd 100644
+index 5b8194c7..6942594a 100644
 --- a/mdadm.h
 +++ b/mdadm.h
 @@ -1479,6 +1479,9 @@ extern int Grow_reshape(char *devname, int fd,

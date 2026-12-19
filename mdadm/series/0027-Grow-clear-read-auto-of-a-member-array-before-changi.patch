@@ -1,7 +1,7 @@
-From 1c3e9218736dcb71b12103bf76d69ce03fa2628d Mon Sep 17 00:00:00 2001
+From 6943aac56361c1e9175a594358bc4472bd8e9f6e Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:53:02 +0500
-Subject: [PATCH 027/167] Grow: clear read-auto of a member array before
+Subject: [PATCH 027/178] Grow: clear read-auto of a member array before
  changing raid_disks
 
 md changes raid_disks of a writable array only (update_raid_disks()
@@ -21,10 +21,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  1 file changed, 10 insertions(+)
 
 diff --git a/Grow.c b/Grow.c
-index 290d0c95..b117bb7d 100644
+index 24650800..62ad6c7c 100644
 --- a/Grow.c
 +++ b/Grow.c
-@@ -3403,6 +3403,16 @@ static int reshape_array(char *container, int fd, char *devname,
+@@ -3371,6 +3371,16 @@ static int reshape_array(char *container, int fd, char *devname,
  		    array.raid_disks !=
  		    (info->array.raid_disks + info->delta_disks)) {
  			array.raid_disks += info->delta_disks;

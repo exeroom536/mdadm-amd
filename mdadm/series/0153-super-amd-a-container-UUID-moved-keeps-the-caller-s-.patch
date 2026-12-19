@@ -1,7 +1,7 @@
-From ea9e04f90bb698a993a31f13b88f20ac672014d8 Mon Sep 17 00:00:00 2001
+From 000ac769b3806d5367148ec3816727b73ec3fc8a Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 14:11:28 +0500
-Subject: [PATCH 153/167] super-amd: a container UUID moved keeps the caller's
+Subject: [PATCH 153/178] super-amd: a container UUID moved keeps the caller's
  map lock
 
 amd_forgot_lowest() took and dropped the map lock around the map of

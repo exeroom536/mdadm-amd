@@ -1,7 +1,7 @@
-From f4ddf5316e849ccb428cff6092d3045a717b88f3 Mon Sep 17 00:00:00 2001
+From f981f513a3f920a392bc13e4c28369beb917dc69 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 07:32:07 +0500
-Subject: [PATCH 144/167] config: find a container of mdadm.conf by its members
+Subject: [PATCH 144/178] config: find a container of mdadm.conf by its members
  when its UUID moved
 
 The UUID of an AMD RAIDXpert2 container comes from the lowest DeviceID
@@ -42,16 +42,16 @@ member line whose container=<UUID> no container has.
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- config.c        | 122 ++++++++++++++++++++++++++++++++++++++++++++++++
- mdadm.conf.5.in |   7 +++
- mdadm.h         |   1 +
+ config.c            | 122 ++++++++++++++++++++++++++++++++++++++++++++
+ man/mdadm.conf.5.in |   7 +++
+ mdadm.h             |   1 +
  3 files changed, 130 insertions(+)
 
 diff --git a/config.c b/config.c
-index 84cc683a..b6c624b0 100644
+index 2556ce5a..34467d79 100644
 --- a/config.c
 +++ b/config.c
-@@ -1284,12 +1284,134 @@ int conf_name_is_free(char *name)
+@@ -1420,12 +1420,134 @@ int conf_name_is_free(char *name)
  	return 1;
  }
  
@@ -186,10 +186,10 @@ index 84cc683a..b6c624b0 100644
  	array_list = conf_get_ident(NULL);
  	match = NULL;
  	for (; array_list; array_list = array_list->next) {
-diff --git a/mdadm.conf.5.in b/mdadm.conf.5.in
-index 28695805..9b33e794 100644
---- a/mdadm.conf.5.in
-+++ b/mdadm.conf.5.in
+diff --git a/man/mdadm.conf.5.in b/man/mdadm.conf.5.in
+index cf63d9d2..a510c502 100644
+--- a/man/mdadm.conf.5.in
++++ b/man/mdadm.conf.5.in
 @@ -207,6 +207,13 @@ recognised for comparability with the output of
  Specify that this array is a member array of some container.  The
  value given can be either a path name in /dev, or a UUID of the
@@ -205,10 +205,10 @@ index 28695805..9b33e794 100644
  .TP
  .B member=
 diff --git a/mdadm.h b/mdadm.h
-index 4c408be0..58b9a302 100644
+index 54aabaa9..fe89afcb 100644
 --- a/mdadm.h
 +++ b/mdadm.h
-@@ -1681,6 +1681,7 @@ extern struct mddev_ident *conf_match(struct supertype *st,
+@@ -1682,6 +1682,7 @@ extern struct mddev_ident *conf_match(struct supertype *st,
  				      struct mdinfo *info,
  				      char *devname,
  				      int verbose, int *rvp);

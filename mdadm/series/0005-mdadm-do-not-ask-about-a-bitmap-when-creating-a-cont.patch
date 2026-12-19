@@ -1,7 +1,7 @@
-From ec604de109bd0b7632bb4f85700aa5c53e2b7411 Mon Sep 17 00:00:00 2001
+From 408871a33946bf264457113a5ed1669d7039e19f Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Thu, 19 Nov 2026 12:51:58 +0500
-Subject: [PATCH 005/167] mdadm: do not ask about a bitmap when creating a
+Subject: [PATCH 005/178] mdadm: do not ask about a bitmap when creating a
  container
 
 mdadm --create of a container of external metadata gives no level, so
@@ -24,7 +24,7 @@ Fixes: e97c4e18c847 ("mdadm: ask user if bitmap is not set")
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/mdadm.c b/mdadm.c
-index 9a7f3d3c..6d73864b 100644
+index 749dd9b9..0f034d6a 100644
 --- a/mdadm.c
 +++ b/mdadm.c
 @@ -1583,8 +1583,12 @@ int main(int argc, char *argv[])

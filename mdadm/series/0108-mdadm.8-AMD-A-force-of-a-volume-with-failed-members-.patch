@@ -1,18 +1,18 @@
-From 95e62759b83e86d0e3813eeb194c4ef2e2793a56 Mon Sep 17 00:00:00 2001
+From 416fe770564538e1a792db3d4786d728ba508789 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 02:54:04 +0500
-Subject: [PATCH 108/167] mdadm.8: AMD -A --force of a volume with failed
+Subject: [PATCH 108/178] mdadm.8: AMD -A --force of a volume with failed
  members, deleted volumes in --examine
 
 Written by Claude Opus 5.5, an AI model by Anthropic.
 ---
- mdadm.8.in | 20 ++++++++++++++++++++
+ man/mdadm.8.in | 20 ++++++++++++++++++++
  1 file changed, 20 insertions(+)
 
-diff --git a/mdadm.8.in b/mdadm.8.in
-index e4b6e12e..a546169d 100644
---- a/mdadm.8.in
-+++ b/mdadm.8.in
+diff --git a/man/mdadm.8.in b/man/mdadm.8.in
+index d0c73984..cf958e87 100644
+--- a/man/mdadm.8.in
++++ b/man/mdadm.8.in
 @@ -437,6 +437,26 @@ it is started without it only with
  .BR \-\-run ,
  and the disk is then rebuilt.

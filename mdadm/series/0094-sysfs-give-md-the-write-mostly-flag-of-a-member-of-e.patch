@@ -1,7 +1,7 @@
-From eed7f74c4026a8c57c842a0728f2ffbcf661944a Mon Sep 17 00:00:00 2001
+From 0fb4bd0636f2228005f6f65def26fa49c5d3b321 Mon Sep 17 00:00:00 2001
 From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
 Date: Mon, 23 Nov 2026 07:20:30 +0500
-Subject: [PATCH 094/167] sysfs: give md the write-mostly flag of a member of
+Subject: [PATCH 094/178] sysfs: give md the write-mostly flag of a member of
  external metadata
 
 For native metadata md takes WriteMostly with the member (ADD_NEW_DISK,
@@ -20,10 +20,10 @@ Written by Claude Opus 5.5, an AI model by Anthropic.
  1 file changed, 9 insertions(+)
 
 diff --git a/sysfs.c b/sysfs.c
-index 36f9d707..0bef6407 100644
+index 07eccb4f..764fb991 100644
 --- a/sysfs.c
 +++ b/sysfs.c
-@@ -1090,6 +1090,15 @@ int sysfs_add_disk(struct mdinfo *sra, struct mdinfo *sd, int resume)
+@@ -1089,6 +1089,15 @@ int sysfs_add_disk(struct mdinfo *sra, struct mdinfo *sd, int resume)
  			sysfs_set_str(sra, sd, "state", "insync");
  		if (sd->disk.raid_disk >= 0)
  			rv |= sysfs_set_num(sra, sd, "slot", sd->disk.raid_disk);

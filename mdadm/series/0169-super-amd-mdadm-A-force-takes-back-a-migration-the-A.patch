@@ -1,0 +1,339 @@
+From 9f155108adde133544363b94a91987bd63128c15 Mon Sep 17 00:00:00 2001
+From: exeroom536 <352890649+exeroom536@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 08:53:55 +0500
+Subject: [PATCH 169/178] super-amd: mdadm -A --force takes back a migration
+ the AMD driver failed
+
+The AMD driver for Windows (9.3.3.218, write back on) failed a chunk
+change of a RAID0 that Linux had begun, at its first write to the part
+moved (hardware 03.12): TransformState FAILED in both LDs, the LD the
+migration makes OFFLINE, 0x4000 on each of its elements - an error that
+fails no disk, recorded on a member the driver may not fail (rcblob
+RC_SignalDriveErrorWithLogicalElement, LicenseToKill).  The transform
+log was where it got to, the data all there.  Neither the BIOS nor the
+driver takes such members back at boot: three more packets, the same
+LDs.  Only the recover of the AMD tools does (rcadm --recover-array:
+RC_Recover validates each copy of an LD with a transform that is
+OFFLINE, dropping 0x4000, 0x20, 0x10 and 0x8000 of every element whose
+disk is there), and the AMD driver restarts the transform of any LD not
+dead from its log (RC_FlushTaskDiskLog, RC_RestartTask).
+
+mdadm said "no member in service" and --force did not take it: the
+volume was blocked before Assemble could ask, and amd_force_slots()
+refused any volume with a transform recorded.  Now, of a migration md
+runs:
+- a volume with no member in service has its size by the members it
+  has, so that it is not blocked; md has too few members to start it,
+  and mdadm says that mdadm -A --force takes them back;
+- --force takes members back as for any volume, in both LD copies
+  (amd_slot_twin), only disks with the live configuration, never a
+  mirror the migration adds (it stays out of service: its copy may lag
+  behind); and every member with 0x4000 alone, as RC_Recover does - md
+  would reshape degraded and rebuild it after;
+- both copies get the State the members make, and a FAILED migration is
+  recorded as mdadm records its own (TransformState 0), as Windows goes
+  on with one;
+- md goes on from the transform log (what the AMD driver moved of md's
+  stripe put back first, as before).
+A rebuild, an initialization or a check stays refused: its target is out
+of service in the LD on purpose.
+
+Written by Claude Opus 5.5, an AI model by Anthropic.
+---
+ super-amd.c | 177 +++++++++++++++++++++++++++++++++++++++++-----------
+ 1 file changed, 142 insertions(+), 35 deletions(-)
+
+diff --git a/super-amd.c b/super-amd.c
+index 31d02d24..fde5224f 100644
+--- a/super-amd.c
++++ b/super-amd.c
+@@ -182,8 +182,18 @@
+ #define AMD_SPARE_GLOBAL	0x100
+ #define AMD_MAX_DEDICATED	4	/* RC_CoreLogicalDevice SpareListSize */
+ 
++/*
++ * An error that failed no disk: the AMD driver records it on a member it
++ * may not fail, the LD would die (not an I/O error: rcblob
++ * RC_SignalDriveErrorWithLogicalElement @0013b2c0, LicenseToKill
++ * @0012d070), and the LD goes offline.  Its recover (rcadm
++ * --recover-array) drops it, as it drops 0x20 (RC_ValidateLogicalElement
++ * @0012f1e0).
++ */
++#define AMD_ELEMENT_ERROR	0x4000
++
+ /* element flags that take a member out of service */
+-#define AMD_ELEMENT_UNUSABLE	0x4030
++#define AMD_ELEMENT_UNUSABLE	(AMD_ELEMENT_ERROR | AMD_ELEMENT_OFFLINE)
+ 
+ #define AMD_MAX_PD		64
+ #define AMD_MAX_VOL		48
+@@ -1703,6 +1713,32 @@ static int amd_linear_size(struct amd_vol *v)
+ 	return 1;
+ }
+ 
++/*
++ * @size: the size of the members of @v in service - with @held, of every
++ * member it has instead, in service or not (not a mirror a migration adds).
++ * 0 if none, -1 if they differ.
++ */
++static int amd_member_size(const struct amd_vol *v, int held,
++			   unsigned long long *size)
++{
++	int i;
++
++	/* an empty slot (the BIOS writes ID 0, size 0) has no size */
++	*size = 0;
++	for (i = 0; i < v->nel; i++) {
++		unsigned long long s = __le64_to_cpu(v->el[i].user_data.size);
++
++		if (held ? !v->el[i].id.id || amd_grow_target(v, i) :
++			   !amd_slot_usable(v, i))
++			continue;
++		if (*size == 0)
++			*size = s;
++		if (s != *size)
++			return -1;
++	}
++	return 0;
++}
++
+ /*
+  * The members of striped or mirrored @v are of one size, a multiple of the
+  * chunk, and @data_disks of them make up its capacity.  0 with v->blocked
+@@ -1710,21 +1746,20 @@ static int amd_linear_size(struct amd_vol *v)
+  */
+ static int amd_equal_size(struct amd_vol *v, unsigned long long data_disks)
+ {
+-	int i;
++	int rv = amd_member_size(v, 0, &v->component_size);
+ 
+-	/* an empty slot (the BIOS writes ID 0, size 0) has no size */
+-	v->component_size = 0;
+-	for (i = 0; i < v->nel; i++) {
+-		unsigned long long size = __le64_to_cpu(v->el[i].user_data.size);
+-
+-		if (!amd_slot_usable(v, i))
+-			continue;
+-		if (v->component_size == 0)
+-			v->component_size = size;
+-		if (size != v->component_size) {
+-			v->blocked = "members differ in size";
+-			return 0;
+-		}
++	/*
++	 * None in service, of a migration: the AMD driver fails one so on
++	 * errors that fail no disk, every element of the LD it makes 0x4000
++	 * (hardware 03.12: Windows 9.3.3.218 with write back on).  md cannot
++	 * run it, but mdadm -A --force takes them back (amd_force_slots):
++	 * the volume has its size by the members it has.
++	 */
++	if (rv == 0 && v->component_size == 0 && v->grow)
++		rv = amd_member_size(v, 1, &v->component_size);
++	if (rv != 0) {
++		v->blocked = "members differ in size";
++		return 0;
+ 	}
+ 	if (v->component_size == 0) {
+ 		v->blocked = amd_no_member;
+@@ -4175,7 +4210,10 @@ static __u64 amd_in_service_until(const struct amd_disk *d,
+ 
+ /*
+  * Element @i of @v is out of service and its disk is here, its extent
+- * nobody else's: --force may put it back (amd_force_slots).
++ * nobody else's: --force may put it back (amd_force_slots).  Not a mirror
++ * a migration adds: it is copied onto, never forced.  While a migration is
++ * recorded, only a disk with the live configuration: one that missed some
++ * may have missed where the migration got to.
+  */
+ static struct amd_disk *amd_forceable(struct amd_super *super,
+ 				      const struct amd_vol *v, int i)
+@@ -4183,13 +4221,14 @@ static struct amd_disk *amd_forceable(struct amd_super *super,
+ 	const struct amd_element *el = &v->el[i];
+ 	struct amd_disk *d;
+ 
+-	if (amd_slot_usable(v, i) || !el->id.id)
++	if (amd_slot_usable(v, i) || amd_grow_target(v, i) || !el->id.id)
+ 		return NULL;
+ 	d = amd_find_disk(super, __le64_to_cpu(el->id.id));
+ 	if (!d || d->fd < 0 || d->removed || (d->major == 0 && d->minor == 0) ||
+ 	    amd_others_overlap(super, v, d->device_id,
+ 			       __le64_to_cpu(el->allocated.offset),
+-			       __le64_to_cpu(el->allocated.size)))
++			       __le64_to_cpu(el->allocated.size)) ||
++	    (v->link && !amd_disk_current(super, d)))
+ 		return NULL;
+ 	return d;
+ }
+@@ -4220,8 +4259,18 @@ static int amd_force_helps(const struct amd_vol *v, const char *avail, int i)
+  * @0012f1e0 drops 0x10, 0x20, 0x4000 and 0x8000 of each.  Here, as md's
+  * --force, only as many as it takes, the last to leave first
+  * (amd_in_service_until): one that left before the others missed what was
+- * written meanwhile.  Not while a transform is recorded: its two LD copies
+- * would have to agree.
++ * written meanwhile.
++ * Of a transform, only a migration md runs (v->grow), its two LD copies
++ * made to agree, as RC_Recover does it for an LD with a transform: each copy
++ * OFFLINE validated so.  The AMD driver fails a migration so when errors
++ * that fail no disk leave the LD it makes dead (0x4000, rcblob
++ * RC_SignalDriveErrorWithLogicalElement @0013b2c0): TransformState FAILED,
++ * the transform log where it got to, the data all there (hardware 03.12,
++ * Windows 9.3.3.218 with write back on).  Neither the BIOS nor the driver
++ * takes such members back at boot (the ring: three more packets, the same
++ * LDs); md goes on with the migration from the log once they are back.
++ * Not a rebuild, an initialization or a check: their target is out of
++ * service in the LD on purpose.
+  */
+ static __u64 amd_force_slots(struct amd_super *super, const struct amd_vol *v)
+ {
+@@ -4230,7 +4279,7 @@ static __u64 amd_force_slots(struct amd_super *super, const struct amd_vol *v)
+ 	char *avail;
+ 	int i, best;
+ 
+-	if (v->blocked || v->link || v->single || v->grow || v->nel > 64)
++	if (v->blocked || (v->link && !v->grow) || v->single || v->nel > 64)
+ 		return 0;
+ 	avail = xcalloc(max(v->nel, v->raid_disks), 1);
+ 	for (i = 0; i < v->nel; i++) {
+@@ -4263,15 +4312,52 @@ static __u64 amd_force_slots(struct amd_super *super, const struct amd_vol *v)
+ 		avail[best] = 1;
+ 		slots |= 1ULL << best;
+ 	}
++	/*
++	 * Of a migration, also every other member the AMD driver took out as
++	 * the LD died (0x4000 alone, at the same time as those): md would
++	 * reshape without it, and rebuild it after.  Not one recorded failed
++	 * or missing: its disk may have been kept current (amd_catch_up), its
++	 * data not.
++	 */
++	for (i = 0; slots && v->link && i < v->nel; i++)
++		if (!avail[i] && (__le32_to_cpu(v->el[i].flags) &
++				  (AMD_ELEMENT_UNUSABLE | AMD_ELEMENT_FAIL_COMMITTED)) ==
++				 AMD_ELEMENT_ERROR &&
++		    amd_forceable(super, v, i))
++			slots |= 1ULL << i;
+ 	free(avail);
+ 	return slots;
+ }
+ 
++/* The AMD driver gave up migration @v midway (see amd_force_slots). */
++static int amd_migration_failed(const struct amd_vol *v)
++{
++	return v->grow &&
++	       (__le32_to_cpu(v->ld->transform_state) == AMD_TRANSFORM_FAILED ||
++		__le32_to_cpu(v->link->transform_state) == AMD_TRANSFORM_FAILED);
++}
++
++/* @el back in service as RC_Recover takes it: no failure flags, Handle its PD's */
++static void amd_element_back(struct amd_super *super, struct amd_element *el)
++{
++	int p = amd_pd_index(super, __le64_to_cpu(el->id.id));
++
++	el->flags &= ~__cpu_to_le32(AMD_ELEMENT_UNUSABLE |
++				    AMD_ELEMENT_FAIL_COMMITTED);
++	if (p >= 0)
++		el->id.handle = super->pd[p]->id.handle;
++}
++
+ /*
+  * Elements @slots of @v back in service as RC_Recover does it (see
+- * amd_force_slots): their failure flags cleared, Handle their PD's, the LD
+- * NORMAL or CRITICAL as the members make it.  Their disks get the
+- * configurations from now on (rejoin): one that left with the volume is
++ * amd_force_slots), in both copies of the LD while a migration runs, which
++ * get the State the members make, NORMAL or CRITICAL.  A migration the AMD
++ * driver failed is recorded as mdadm records its own (amd_record_transform,
++ * TransformState 0), as Windows 9.3.3.218 goes on with it (hardware 03.12);
++ * the AMD driver goes on with one still FAILED too (RC_FlushTaskDiskLog
++ * restarts the transform of every LD not dead, RC_TransformCheck lets
++ * FAILED restart), but no AMD software was seen doing it.  Their disks get
++ * the configurations from now on (rejoin): one that left with the volume is
+  * behind, and would be kept out of the writes (amd_disk_guarded).
+  */
+ static void amd_recover_slots(struct amd_super *super, struct amd_vol *v,
+@@ -4281,16 +4367,13 @@ static void amd_recover_slots(struct amd_super *super, struct amd_vol *v,
+ 	int i;
+ 
+ 	for (i = 0; i < v->nel; i++) {
+-		struct amd_element *el = &v->el[i];
+-		__u64 id = __le64_to_cpu(el->id.id);
+-		struct amd_disk *d = amd_find_disk(super, id);
+-		int p = amd_pd_index(super, id);
++		struct amd_element *el = &v->el[i], *twin = amd_slot_twin(v, i);
++		struct amd_disk *d = amd_find_disk(super, __le64_to_cpu(el->id.id));
+ 
+ 		if (slots & (1ULL << i)) {
+-			el->flags &= ~__cpu_to_le32(AMD_ELEMENT_UNUSABLE |
+-						    AMD_ELEMENT_FAIL_COMMITTED);
+-			if (p >= 0)
+-				el->id.handle = super->pd[p]->id.handle;
++			amd_element_back(super, el);
++			if (twin)
++				amd_element_back(super, twin);
+ 			if (d) {
+ 				d->rejoin = 1;
+ 				d->md_failed = 0;
+@@ -4298,10 +4381,19 @@ static void amd_recover_slots(struct amd_super *super, struct amd_vol *v,
+ 				d->write_failed = 0;
+ 			}
+ 		}
+-		if (!amd_slot_usable(v, i) || !d || d->fd < 0)
++		/* a mirror a migration adds is not in service until it ends */
++		if ((!amd_slot_usable(v, i) &&
++		     (!amd_grow_target(v, i) || !amd_element_usable(el))) ||
++		    !d || d->fd < 0)
+ 			state = AMD_LD_STATE_CRITICAL;
+ 	}
+ 	v->ld->state = __cpu_to_le32(state);
++	if (v->link)
++		v->link->state = v->ld->state;
++	if (amd_migration_failed(v)) {
++		v->ld->transform_state = 0;
++		v->link->transform_state = 0;
++	}
+ 	super->config_dirty = 1;
+ 	amd_reparse(super);
+ }
+@@ -6860,6 +6952,17 @@ static struct mdinfo *container_content_amd(struct supertype *st,
+ 			 st->container_devnm, vol);
+ 		if (v->blocked)
+ 			continue;
++		/*
++		 * md says only that it has too few members to start a
++		 * migration that has its members out of service, the disks
++		 * here: say what takes them back.  Not where mdadm asks for
++		 * the volume alone (--force, mdmon, Grow).
++		 */
++		if (!subarray && v->grow && amd_force_slots(super, v))
++			pr_err("subarray-%d: %s out of service: mdadm -A --force of it (stopped first if set up inactive) puts them back in service, and md goes on with the migration from the transform log\n",
++			       vol, amd_migration_failed(v) ?
++			       "the AMD driver gave up its migration midway, its members" :
++			       "midway through its migration, members of it are recorded");
+ 		amd_resync_start(super, v, this);
+ 		if (amd_mdbm_present(super, v))
+ 			this->consistency_policy = CONSISTENCY_POLICY_BITMAP;
+@@ -12955,6 +13058,7 @@ static void amd_force_volume(struct supertype *st, char *subarray)
+ 	for (i = 0; i < v->nel; i++) {
+ 		struct amd_disk *d = amd_find_disk(super,
+ 				__le64_to_cpu(v->el[i].id.id));
++		__u32 flags = __le32_to_cpu(v->el[i].flags);
+ 		char *name;
+ 
+ 		if (!(u.slots & (1ULL << i)) || !d)
+@@ -12962,9 +13066,12 @@ static void amd_force_volume(struct supertype *st, char *subarray)
+ 		name = map_dev(d->major, d->minor, 0);
+ 		pr_err("subarray-%d: member %d (%s), recorded %s, back in service (--force)\n",
+ 		       vol, i, name ? name : "its disk",
+-		       __le32_to_cpu(v->el[i].flags) & AMD_ELEMENT_FAILED ?
+-		       "failed" : "missing");
++		       flags & AMD_ELEMENT_FAILED ? "failed" :
++		       flags & AMD_ELEMENT_MISSING ? "missing" : "out of service");
+ 	}
++	if (amd_migration_failed(v))
++		pr_err("subarray-%d: the migration the AMD driver gave up is recorded as mdadm records its own: md goes on with it from the transform log\n",
++		       vol);
+ 	u.type = AMD_UPDATE_RECOVER;
+ 	u.vol = vol;
+ 	u.id = __le64_to_cpu(v->ld->id.id);
+-- 
+2.47.3
+
