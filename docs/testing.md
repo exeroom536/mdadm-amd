@@ -268,7 +268,7 @@ An ASRock X670E RAID0 of two NVMe drives (our dump) and an ASUS X399 RAID10 (pub
 
 ## Test suites
 
-- The test suite in [tests/](../tests/README.md), on loop devices with metadata of real disks and of the emulated
+- The test suite in [tests/](https://github.com/exeroom536/mdadm-amd/blob/main/tests/README.md), on loop devices with metadata of real disks and of the emulated
   board: 1209 checks in 118 stages for 1.6.7, all pass (on Linux 6.12; the two stages that need md-linear on 7.3.4); 1189 in 117 for 1.6.6 (one failed in the full run by a fault of the test, fixed and repeated; two
   parts skipped, they need md-linear; 865 for 1.6.5, 856 for 1.6.4, 850 for 1.6.3, 845
   for 1.6.1, 842 for 1.6, 797 for 1.5.1, 791 for 1.5, 639 for 1.4, 586 for 1.3, 573 for 1.2, 545 for 1.1; for 1.0: 530

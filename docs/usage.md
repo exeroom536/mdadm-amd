@@ -319,7 +319,7 @@ command that makes it again where it was, as AMD re-creates a deleted array.
   repair what differs: `echo repair | sudo tee /sys/block/mdX/md/sync_action`.
 - TRIM reaches a RAID1 or RAID10 only while every member reads zeroes after it, as the AMD driver decides, and never
   a RAID5. `mdmon` decides again on each new member. Kernels from 6.17 (and 6.12.42 on) do not take TRIM back once
-  it was turned off (a fix: [kernel/blk-discard/](../kernel/blk-discard/)); the volume then keeps it
+  it was turned off (a fix: [kernel/blk-discard/](https://github.com/exeroom536/mdadm-amd/tree/main/kernel/blk-discard)); the volume then keeps it
   off until it is started again.
 - Disks are taken only behind controllers the firmware uses for RAID (EFI variable `AMD_RAID`); `--force` takes
   others, for example to read the disks on another machine. Disks last written by AMD's Linux driver (it writes a

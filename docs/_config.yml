@@ -1,0 +1,11 @@
+title: mdadm-amd
+description: AMD RAIDXpert2 (RAIDCore) arrays on Linux with mdadm and the kernel's md, without the rcraid blob
+theme: jekyll-theme-cayman
+plugins:
+  - jekyll-relative-links
+  - jekyll-optional-front-matter
+  - jekyll-titles-from-headings
+  - jekyll-seo-tag
+  - jekyll-sitemap
+relative_links:
+  enabled: true

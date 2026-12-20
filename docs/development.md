@@ -15,7 +15,7 @@
 | `kernel/blk-discard/` | a block layer fix: `discard_max_bytes` can be set again after it was set to 0 (kernels from 6.17, 6.12.42 on); for mainline, 7.3.1 and 6.12 |
 | `util-linux/` | an optional libblkid prober: `blkid` and udev then see the disks as `amd_raid_member` |
 | `tools/` | `amdraid_dump.py`, `amdraid_fix_legacy.py`, `imsm-bitmap-probe.sh` ([usage.md](usage.md#tools)) |
-| `tests/` | the test suite: `run.sh`, its stages, fixtures ([tests/README.md](../tests/README.md)) |
+| `tests/` | the test suite: `run.sh`, its stages, fixtures ([tests/README.md](https://github.com/exeroom536/mdadm-amd/blob/main/tests/README.md)) |
 | `test-data/` | a public CC0 dump of an X399 RAID10 ([PlaidPiper/x399-raidcore-fixtures](https://github.com/PlaidPiper/x399-raidcore-fixtures)) |
 
 
@@ -109,7 +109,7 @@ bitmap question for containers (patch 5).
 Build as in [install.md](install.md#building-mdadm-from-source). With the patch applied, upstream's own test suite
 runs as usual (`./test`); it needs devices of 1 GiB or more.
 
-The test suite of this project is in [tests/](../tests/README.md): 1209 checks on loop devices, with the metadata of
+The test suite of this project is in [tests/](https://github.com/exeroom536/mdadm-amd/blob/main/tests/README.md): 1209 checks on loop devices, with the metadata of
 real disks and of the emulated board as fixtures; `sudo tests/run.sh /path/to/upstream-mdadm` runs it in about 110
 minutes. Metadata dumps from other boards help most —
 `tools/amdraid_dump.py <disk> --brief --ring`, or the first 12 MiB of a member
